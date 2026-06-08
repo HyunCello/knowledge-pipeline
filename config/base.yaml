@@ -1,0 +1,28 @@
+# kpipeline 공통 설정
+paths:
+  vault: "~/Library/Mobile Documents/iCloud~md~obsidian/Documents/HyunCello/HyunCello_WIKI"
+  lightrag_workspace: "~/.hermes/lightrag_workspace"
+  obsidian_e: "wiki/e"
+  obsidian_moc: "wiki/_moc"
+  obsidian_sources: "wiki/sources"
+  obsidian_analyses: "wiki/analyses"
+  slack_state: "data/slack_state.json"
+  linear_state: "data/linear_state.json"
+  notion_state: "data/notion_state.json"
+
+lightrag:
+  chunk_token_size: 900
+  chunk_overlap_token_size: 100
+  entity_extraction_use_json: true
+  entity_extract_max_gleaning: 1
+  top_k: 20
+  graph_storage: "NetworkXStorage"
+
+obsidian:
+  degree_threshold: 3
+  max_links_per_relation: 20
+  frontmatter_required:
+    - type
+    - entity_type
+    - kg_id
+    - degree

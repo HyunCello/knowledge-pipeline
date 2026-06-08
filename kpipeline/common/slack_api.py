@@ -1,37 +1,29 @@
 """
 Slack Web API 래퍼
 User Token(xoxp) 기반 — 봇이 아닌 사람 계정 권한
+BaseAPIClient 상속 — 재시도 + rate limit 자동
 """
-import os
-import json
 import time
+import logging
 import httpx
-from pathlib import Path
 from typing import Any
+from .base_api import BaseAPIClient
+
+logger = logging.getLogger("kpipeline")
 
 
-class SlackAPI:
+class SlackAPI(BaseAPIClient):
     """Slack Web API 클라이언트 (User Token)"""
 
     BASE_URL = "https://slack.com/api"
+    RATE_LIMIT_BUFFER = 0.5
 
-    def __init__(self, token: str | None = None):
-        if token is None:
-            # .env에서 읽기
-            env_path = Path(os.path.expanduser("~/.hermes/.env"))
-            if env_path.exists():
-                with open(env_path) as f:
-                    for line in f:
-                        line = line.strip()
-                        if line.startswith("SLACK_USER_TOKEN="):
-                            token = line.split("=", 1)[1].strip().strip("'\"")
-                            break
-        self.token = token
-        self.client = httpx.Client(
-            base_url=self.BASE_URL,
-            headers={"Authorization": f"Bearer {self.token}"},
-            timeout=30,
-        )
+    def __init__(self, token: str | None = None, token_key: str = "SLACK_USER_TOKEN"):
+        # token이 직접 전달되면 환경변수에 세팅해서 load_api_key가 찾도록 함
+        if token is not None:
+            import os
+            os.environ[token_key] = token
+        super().__init__(token_key=token_key, auth_type="bearer")
 
     def _paginate(self, method: str, params: dict, data_key: str, limit: int = 200) -> list[dict]:
         """커서 기반 페이지네이션"""
@@ -43,8 +35,7 @@ class SlackAPI:
             if cursor:
                 params["cursor"] = cursor
 
-            resp = self.client.get(method, params=params)
-            resp.raise_for_status()
+            resp = self.request("GET", method, params=params)
             body = resp.json()
 
             if not body.get("ok"):
@@ -58,9 +49,6 @@ class SlackAPI:
             cursor = metadata.get("next_cursor")
             if not cursor:
                 break
-
-            # rate limit
-            time.sleep(0.5)
 
         return results
 
@@ -80,7 +68,7 @@ class SlackAPI:
 
     def join_channel(self, channel_id: str) -> bool:
         """채널 참여"""
-        resp = self.client.post("/conversations.join", json={"channel": channel_id})
+        resp = self.request("POST", "/conversations.join", json={"channel": channel_id})
         return resp.json().get("ok", False)
 
     # ── 메시지 ──
@@ -113,11 +101,8 @@ class SlackAPI:
 
     def get_file_url(self, file_id: str) -> str | None:
         """파일 다운로드 URL"""
-        resp = self.client.get("/files.info", params={"file": file_id})
+        resp = self.request("GET", "/files.info", params={"file": file_id})
         body = resp.json()
         if body.get("ok"):
             return body["file"].get("url_private_download")
         return None
-
-    def close(self):
-        self.client.close()

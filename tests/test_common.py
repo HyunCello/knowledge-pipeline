@@ -76,6 +76,152 @@ class TestConfigLoad:
         # cleanup
         os.unlink("/tmp/test_slack_config.yaml")
 
+    def test_config_load_from_directory(self, tmp_path):
+        """Config loads from config/ directory structure"""
+        from kpipeline.common.config import Config
+
+        # Create config/ directory structure
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        sources_dir = config_dir / "sources"
+        sources_dir.mkdir()
+        pipelines_dir = config_dir / "pipelines"
+        pipelines_dir.mkdir()
+
+        # base.yaml
+        (config_dir / "base.yaml").write_text(
+            "paths:\n  vault: '/tmp/vault'\n  lightrag_workspace: '/tmp/workspace'\n"
+            "lightrag:\n  chunk_token_size: 900\n"
+            "obsidian:\n  degree_threshold: 3\n"
+        )
+        # models.yaml
+        (config_dir / "models.yaml").write_text(
+            "models:\n  llm: 'GLM-5.1'\n  embed: 'KURE-v1'\n  api_base: 'https://test.dev/v1'\n  embed_dim: 1024\n"
+        )
+        # sources/slack.yaml
+        (sources_dir / "slack.yaml").write_text(
+            "enabled: true\ntoken_key: 'SLACK_USER_TOKEN'\nchannels:\n  - id: 'C123'\n    name: 'test-ch'\n"
+            "thread_merge: true\nmax_messages_per_channel: null\n"
+        )
+        # sources/linear.yaml
+        (sources_dir / "linear.yaml").write_text(
+            "enabled: true\ntoken_key: 'LINEAR_API_KEY'\nteams:\n  - key: 'SW2'\n    id: 'abc-123'\n"
+        )
+        # pipelines/graph.yaml
+        (pipelines_dir / "graph.yaml").write_text(
+            "graph:\n  noise_threshold: 1\n  obsidian_threshold: 3\n  dedup_case_insensitive: true\n"
+        )
+        # pipelines/query.yaml
+        (pipelines_dir / "query.yaml").write_text(
+            "query:\n  rrf_k: 60\n  vector_weight: 1.0\n"
+        )
+        # pipelines/ingest.yaml
+        (pipelines_dir / "ingest.yaml").write_text(
+            "ingest:\n  batch_size: 200\n  retry:\n    max_attempts: 3\n    backoff_base: 2\n"
+        )
+
+        # Patch PROJECT_ROOT to tmp_path
+        with patch("kpipeline.common.config.PROJECT_ROOT", tmp_path):
+            config = Config.load()
+
+        # Verify base paths
+        assert config.paths.vault == "/tmp/vault"
+        assert config.lightrag.chunk_token_size == 900
+        assert config.obsidian.degree_threshold == 3
+
+        # Verify models
+        assert config.models.llm == "GLM-5.1"
+        assert config.models.api_base == "https://test.dev/v1"
+
+        # Verify source_slack
+        assert config.source_slack.enabled is True
+        assert config.source_slack.token_key == "SLACK_USER_TOKEN"
+        assert len(config.source_slack.channels) == 1
+        assert config.source_slack.channels[0]["name"] == "test-ch"
+        assert config.source_slack.thread_merge is True
+
+        # Verify source_linear
+        assert config.source_linear.enabled is True
+        assert len(config.source_linear.teams) == 1
+        assert config.source_linear.teams[0]["key"] == "SW2"
+
+        # Verify graph
+        assert config.graph.noise_threshold == 1
+
+        # Verify query
+        assert config.query.rrf_k == 60
+
+        # Verify ingest
+        assert config.ingest.batch_size == 200
+        assert config.ingest.retry.max_attempts == 3
+
+    def test_config_backward_compat_yaml(self, mock_config_yaml):
+        """Config still loads from single config.yaml (backward compat)"""
+        from kpipeline.common.config import Config
+
+        config = Config.load(config_path=mock_config_yaml)
+        assert config.paths.vault is not None
+        assert config.models.llm == "GLM-5.1"
+        # source_slack defaults when no sources/ section
+        assert config.source_slack.enabled is True
+        assert config.source_slack.channels == []
+
+    def test_deep_merge(self):
+        """deep_merge correctly overlays nested dicts"""
+        from kpipeline.common.config import deep_merge
+
+        base = {"a": 1, "b": {"c": 2, "d": 3}, "e": 5}
+        override = {"b": {"c": 99}, "f": 6}
+        result = deep_merge(base, override)
+        assert result == {"a": 1, "b": {"c": 99, "d": 3}, "e": 5, "f": 6}
+
+    def test_source_slack_from_directory(self, tmp_path):
+        """source_slack config loaded from sources/slack.yaml"""
+        from kpipeline.common.config import Config
+
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        sources_dir = config_dir / "sources"
+        sources_dir.mkdir()
+
+        (config_dir / "base.yaml").write_text("paths:\n  vault: '/tmp/v'\n")
+        (sources_dir / "slack.yaml").write_text(
+            "enabled: true\ntoken_key: 'SLACK_TOKEN'\nchannels:\n  - id: 'C1'\n    name: 'ch1'\n"
+            "thread_merge: false\ninclude_files: true\nmax_messages_per_channel: 100\n"
+        )
+
+        with patch("kpipeline.common.config.PROJECT_ROOT", tmp_path):
+            config = Config.load()
+
+        assert config.source_slack.token_key == "SLACK_TOKEN"
+        assert config.source_slack.thread_merge is False
+        assert config.source_slack.include_files is True
+        assert config.source_slack.max_messages_per_channel == 100
+
+    def test_source_notion_from_directory(self, tmp_path):
+        """source_notion config loaded from sources/notion.yaml"""
+        from kpipeline.common.config import Config
+
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        sources_dir = config_dir / "sources"
+        sources_dir.mkdir()
+
+        (config_dir / "base.yaml").write_text("paths:\n  vault: '/tmp/v'\n")
+        (sources_dir / "notion.yaml").write_text(
+            "enabled: true\ntoken_key: 'NOTION_KEY'\napi_version: '2025-09-03'\n"
+            "databases:\n  - name: 'test-db'\n    id: 'abc-123'\npages: []\n"
+            "include_children: true\nmax_depth: 3\n"
+        )
+
+        with patch("kpipeline.common.config.PROJECT_ROOT", tmp_path):
+            config = Config.load()
+
+        assert config.source_notion.enabled is True
+        assert config.source_notion.api_version == "2025-09-03"
+        assert len(config.source_notion.databases) == 1
+        assert config.source_notion.max_depth == 3
+
 
 # ── API key loader tests ──
 

@@ -1,0 +1,15 @@
+# Notion 수집 설정
+enabled: true
+token_key: "NOTION_API_KEY"
+auth_type: "bearer"
+api_version: "2025-09-03"
+databases:
+  - name: "6월 조회"
+    id: "3568891f-92a7-80ab-99ee-000b0a4b928f"
+  - name: "6월 종례"
+    id: "35a8891f-92a7-8127-b9dd-000bc990fc38"
+pages:
+  - name: "26 로보컵 SW2 메인"
+    id: "3568891f-92a7-8012-ac5c-dc4811b530c9"
+include_children: true
+max_depth: 3

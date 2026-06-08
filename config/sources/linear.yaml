@@ -1,0 +1,19 @@
+# Linear 수집 설정
+enabled: true
+token_key: "LINEAR_API_KEY"
+auth_type: "bare"
+teams:
+  - key: "SW2"
+    id: "4b31f949-d74c-4ee6-a857-65e449ffef80"
+    include_comments: true
+    include_relations: true
+  - key: "SW1"
+projects:
+  - name: "[히어로즈컵] 비전 / 리팩토링"
+    id: "60814895-613c-4534-9a1c-4e44cc401464"
+states:
+  - In Progress
+  - In Review
+  - Todo
+  - Backlog
+include_cycles: true

@@ -1,148 +1,135 @@
-#!/Users/yuhyun/.hermes/hermes-agent/venv/bin/python
 """
-Split된 장 파일 인덱싱 (fork 분리 + GLM-5.1-Instant + gleaning=1)
+Split된 장 파일 인덱싱 — fork 분리 + 설정 가능한 모델/gleaning
+common 모듈 기반 (하드코딩 없음, config.yaml에서 설정 읽기)
 """
 import os
-import asyncio
-import yaml
 import glob
-import json
-import httpx
-import numpy as np
+import asyncio
+import logging
 from datetime import datetime
 
-# ── 설정 ──
-WORKING_DIR = os.path.expanduser("~/.hermes/lightrag_workspace")
-API_BASE = "https://llm.arobot4all.dev/v1"
-MODEL_LLM = "GLM-5.1-Instant"  # ← 변경
-MODEL_EMBED = "KURE-v1"
-SPLIT_DIR = "/tmp/wikidocs_split"
-LOG_FILE = "/tmp/lightrag_split_index.log"
+from ..common.config import get_config
+from ..common.llm import llm_model_func, make_embedding_func
 
-# API 키
-api_key = None
-with open(os.path.expanduser("~/.hermes/.env")) as f:
-    for line in f:
-        line = line.strip()
-        if "arobot" in line.lower() or line.startswith("OPENAI_API_KEY"):
-            k, v = line.split("=", 1)
-            api_key = v.strip().strip('"').strip("'")
-            break
-if not api_key:
-    with open(os.path.expanduser("~/.hermes/config.yaml")) as f:
-        c = yaml.safe_load(f)
-    for name, cfg in c.get("providers", {}).items():
-        if isinstance(cfg, dict) and "api_key" in cfg:
-            api_key = cfg["api_key"]
-            break
+from lightrag import LightRAG
 
-os.environ["OPENAI_API_KEY"] = api_key
-os.environ["OPENAI_BASE_URL"] = API_BASE
+logger = logging.getLogger("kpipeline.index.split")
 
-http_client = httpx.Client(timeout=180)
 
-def log(msg):
+def log(msg: str, log_file: str | None = None):
     ts = datetime.now().strftime("%H:%M:%S")
     line = f"[{ts}] {msg}"
     print(line, flush=True)
-    with open(LOG_FILE, "a") as f:
-        f.write(line + "\n")
+    if log_file:
+        with open(log_file, "a") as f:
+            f.write(line + "\n")
 
-async def llm_model_func(prompt, system_prompt=None, history_messages=[], **kwargs) -> str:
-    messages = []
-    if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
-    for msg in history_messages:
-        messages.append(msg)
-    messages.append({"role": "user", "content": prompt})
-    resp = http_client.post(
-        f"{API_BASE}/chat/completions",
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        json={"model": MODEL_LLM, "messages": messages,
-              "temperature": kwargs.get("temperature", 0.0),
-              "max_tokens": kwargs.get("max_tokens", 2048)}
-    )
-    if resp.status_code != 200:
-        raise Exception(f"LLM API error: {resp.status_code} {resp.text[:200]}")
-    return resp.json()["choices"][0]["message"]["content"]
 
-async def embedding_func(texts: list[str]) -> np.ndarray:
-    resp = http_client.post(
-        f"{API_BASE}/embeddings",
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        json={"model": MODEL_EMBED, "input": texts}
-    )
-    if resp.status_code != 200:
-        raise Exception(f"Embedding API error: {resp.status_code} {resp.text[:200]}")
-    return np.array([item["embedding"] for item in resp.json()["data"]], dtype=np.float32)
+async def run_split_index(
+    working_dir: str | None = None,
+    split_dir: str | None = None,
+    model_llm: str | None = None,
+    log_file: str | None = None,
+    min_content_length: int = 30,
+) -> dict:
+    """
+    Split 장 파일 인덱싱 실행
 
-from lightrag import LightRAG, QueryParam
-from lightrag.utils import EmbeddingFunc
+    Args:
+        working_dir: LightRAG 워크스페이스 경로 (None이면 config)
+        split_dir: 분할된 장 파일 디렉토리 (None이면 /tmp/wikidocs_split)
+        model_llm: LLM 모델명 (None이면 config.models.llm_fast)
+        log_file: 로그 파일 경로 (None이면 /tmp/lightrag_split_index.log)
+        min_content_length: 최소 콘텐츠 길이 (이하 스킵)
 
-async def main():
-    log("=" * 60)
-    log("Split 장 파일 인덱싱 시작 (GLM-5.1-Instant + gleaning=1)")
-    log("=" * 60)
+    Returns:
+        {"indexed": int, "skipped": int, "errors": int,
+         "graph_nodes": int, "graph_edges": int}
+    """
+    config = get_config()
 
+    # 설정값 해석
+    WORKING_DIR = working_dir or str(config.paths.resolved("lightrag_workspace"))
+    SPLIT_DIR = split_dir or "/tmp/wikidocs_split"
+    MODEL_LLM = model_llm or config.models.llm_fast
+    LOG_FILE = log_file or "/tmp/lightrag_split_index.log"
+
+    def _log(msg):
+        log(msg, LOG_FILE)
+
+    _log("=" * 60)
+    _log(f"Split 장 파일 인덱싱 시작 ({MODEL_LLM} + gleaning={config.lightrag.entity_extract_max_gleaning})")
+    _log("=" * 60)
+
+    # LightRAG 인스턴스
     rag = LightRAG(
         working_dir=WORKING_DIR,
         llm_model_func=llm_model_func,
-        embedding_func=EmbeddingFunc(
-            embedding_dim=1024,
-            max_token_size=8192,
-            func=embedding_func,
-        ),
-        graph_storage="NetworkXStorage",
-        chunk_token_size=900,
-        chunk_overlap_token_size=100,
-        entity_extraction_use_json=True,
-        entity_extract_max_gleaning=1,  # ← 2에서 1로 변경
-        top_k=20,
+        embedding_func=make_embedding_func(),
+        graph_storage=config.lightrag.graph_storage,
+        chunk_token_size=config.lightrag.chunk_token_size,
+        chunk_overlap_token_size=config.lightrag.chunk_overlap_token_size,
+        entity_extraction_use_json=config.lightrag.entity_extraction_use_json,
+        entity_extract_max_gleaning=config.lightrag.entity_extract_max_gleaning,
+        top_k=config.lightrag.top_k,
     )
 
     await rag.initialize_storages()
-    log("LightRAG 스토리지 초기화 완료")
+    _log("LightRAG 스토리지 초기화 완료")
 
-    # Split된 파일 목록 (정렬)
+    # Split된 파일 목록
     files = sorted(glob.glob(f"{SPLIT_DIR}/*.txt"))
-    log(f"장 파일 수: {len(files)}")
+    _log(f"장 파일 수: {len(files)}")
 
     indexed = 0
     errors = 0
     skipped = 0
-    
+
     for i, filepath in enumerate(files):
         fname = os.path.basename(filepath)
         try:
             with open(filepath, "r", encoding="utf-8") as f:
                 content = f.read()
-            
-            if len(content) < 30:
+
+            if len(content) < min_content_length:
                 skipped += 1
-                log(f"[{i+1}/{len(files)}] 스킵 (너무 짧음): {fname}")
+                _log(f"[{i+1}/{len(files)}] 스킵 (너무 짧음): {fname}")
                 continue
 
-            log(f"[{i+1}/{len(files)}] 인덱싱: {fname} ({len(content):,} 자)")
+            _log(f"[{i+1}/{len(files)}] 인덱싱: {fname} ({len(content):,} 자)")
             await rag.ainsert(content)
             indexed += 1
-            log(f"  ✅ 완료 (누적: {indexed})")
+            _log(f"  ✅ 완료 (누적: {indexed})")
         except Exception as e:
             errors += 1
-            log(f"  ❌ 에러: {e}")
+            _log(f"  ❌ 에러: {e}")
 
     # 결과 리포트
+    graph_nodes = 0
+    graph_edges = 0
     import networkx as nx
     graph_path = os.path.join(WORKING_DIR, "graph_chunk_entity_relation.graphml")
     if os.path.exists(graph_path):
         G = nx.read_graphml(graph_path)
-        log(f"\n{'='*60}")
-        log("최종 그래프 통계")
-        log(f"{'='*60}")
-        log(f"노드: {G.number_of_nodes()}")
-        log(f"엣지: {G.number_of_edges()}")
+        graph_nodes = G.number_of_nodes()
+        graph_edges = G.number_of_edges()
+        _log(f"\n{'='*60}")
+        _log("최종 그래프 통계")
+        _log(f"{'='*60}")
+        _log(f"노드: {graph_nodes}")
+        _log(f"엣지: {graph_edges}")
 
-    log(f"\n인덱싱 완료: {indexed}개 성공, {skipped}개 스킵, {errors}개 에러")
-    log("Split 장 파일 인덱싱 종료!")
+    _log(f"\n인덱싱 완료: {indexed}개 성공, {skipped}개 스킵, {errors}개 에러")
+    _log("Split 장 파일 인덱싱 종료!")
+
+    return {
+        "indexed": indexed,
+        "skipped": skipped,
+        "errors": errors,
+        "graph_nodes": graph_nodes,
+        "graph_edges": graph_edges,
+    }
+
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(run_split_index())

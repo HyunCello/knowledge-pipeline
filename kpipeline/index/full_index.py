@@ -1,165 +1,148 @@
 """
-전체 인덱싱 스크립트 — wiki 103개 .md + 책 2권
-백그라운드 실행용 (2~4시간 예상)
+전체 인덱싱 — Wiki .md + 책 파일을 LightRAG에 인덱싱
+common 모듈 기반 (하드코딩 없음, config.yaml에서 설정 읽기)
 """
 import os
-import asyncio
-import yaml
 import glob
-import json
-import httpx
-import numpy as np
+import asyncio
+import logging
 from datetime import datetime
 
-# ── 설정 ──
-WORKING_DIR = os.path.expanduser("~/.hermes/lightrag_workspace")
-API_BASE = "https://llm.arobot4all.dev/v1"
-MODEL_LLM = "GLM-5.1"
-MODEL_EMBED = "KURE-v1"
-VAULT = "/Users/yuhyun/Library/Mobile Documents/iCloud~md~obsidian/Documents/HyunCello/HyunCello_WIKI"
-LOG_FILE = "/tmp/lightrag_full_index.log"
+from ..common.config import get_config
+from ..common.llm import llm_model_func, make_embedding_func
 
-# API 키
-api_key = None
-with open(os.path.expanduser("~/.hermes/.env")) as f:
-    for line in f:
-        line = line.strip()
-        if "arobot" in line.lower() or line.startswith("OPENAI_API_KEY"):
-            k, v = line.split("=", 1)
-            api_key = v.strip().strip('"').strip("'")
-            break
-if not api_key:
-    with open(os.path.expanduser("~/.hermes/config.yaml")) as f:
-        c = yaml.safe_load(f)
-    for name, cfg in c.get("providers", {}).items():
-        if isinstance(cfg, dict) and "api_key" in cfg:
-            api_key = cfg["api_key"]
-            break
+from lightrag import LightRAG
 
-os.environ["OPENAI_API_KEY"] = api_key
-os.environ["OPENAI_BASE_URL"] = API_BASE
+logger = logging.getLogger("kpipeline.index.full")
 
-http_client = httpx.Client(timeout=180)
 
-def log(msg):
+def log(msg: str, log_file: str | None = None):
     ts = datetime.now().strftime("%H:%M:%S")
     line = f"[{ts}] {msg}"
     print(line, flush=True)
-    with open(LOG_FILE, "a") as f:
-        f.write(line + "\n")
+    if log_file:
+        with open(log_file, "a") as f:
+            f.write(line + "\n")
 
-async def llm_model_func(prompt, system_prompt=None, history_messages=[], **kwargs) -> str:
-    messages = []
-    if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
-    for msg in history_messages:
-        messages.append(msg)
-    messages.append({"role": "user", "content": prompt})
-    resp = http_client.post(
-        f"{API_BASE}/chat/completions",
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        json={"model": MODEL_LLM, "messages": messages,
-              "temperature": kwargs.get("temperature", 0.0),
-              "max_tokens": kwargs.get("max_tokens", 2048)}
-    )
-    if resp.status_code != 200:
-        raise Exception(f"LLM API error: {resp.status_code} {resp.text[:200]}")
-    return resp.json()["choices"][0]["message"]["content"]
 
-async def embedding_func(texts: list[str]) -> np.ndarray:
-    resp = http_client.post(
-        f"{API_BASE}/embeddings",
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        json={"model": MODEL_EMBED, "input": texts}
-    )
-    if resp.status_code != 200:
-        raise Exception(f"Embedding API error: {resp.status_code} {resp.text[:200]}")
-    return np.array([item["embedding"] for item in resp.json()["data"]], dtype=np.float32)
+async def run_full_index(
+    working_dir: str | None = None,
+    vault_dir: str | None = None,
+    model_llm: str | None = None,
+    log_file: str | None = None,
+    book_paths: list[tuple[str, str]] | None = None,
+    min_content_length: int = 50,
+) -> dict:
+    """
+    전체 인덱싱 실행
 
-from lightrag import LightRAG, QueryParam
-from lightrag.utils import EmbeddingFunc
+    Args:
+        working_dir: LightRAG 워크스페이스 경로 (None이면 config)
+        vault_dir: Obsidian Vault 경로 (None이면 config)
+        model_llm: LLM 모델명 (None이면 config)
+        log_file: 로그 파일 경로 (None이면 /tmp/lightrag_full_index.log)
+        book_paths: 책 파일 [(path, name), ...] (None이면 기본값)
+        min_content_length: 최소 콘텐츠 길이 (이하 스킵)
 
-async def main():
-    log("=" * 60)
-    log("전체 인덱싱 시작")
-    log("=" * 60)
+    Returns:
+        {"wiki_indexed": int, "wiki_skipped": int, "wiki_errors": int,
+         "book_indexed": int, "book_errors": int, "graph_nodes": int, "graph_edges": int}
+    """
+    config = get_config()
 
-    # 기존 워크스페이스 사용 (파일럿 결과 유지)
+    # 설정값 해석
+    WORKING_DIR = working_dir or str(config.paths.resolved("lightrag_workspace"))
+    VAULT = vault_dir or str(config.paths.resolved("vault"))
+    MODEL_LLM = model_llm or config.models.llm
+    LOG_FILE = log_file or "/tmp/lightrag_full_index.log"
+
+    if book_paths is None:
+        book_paths = [
+            ("/tmp/wikidocs_full_book.txt", "book_19686"),
+            ("/tmp/wikidocs2_full_book.txt", "book_19414"),
+        ]
+
+    def _log(msg):
+        log(msg, LOG_FILE)
+
+    _log("=" * 60)
+    _log("전체 인덱싱 시작")
+    _log("=" * 60)
+
+    # LightRAG 인스턴스
     rag = LightRAG(
         working_dir=WORKING_DIR,
         llm_model_func=llm_model_func,
-        embedding_func=EmbeddingFunc(
-            embedding_dim=1024,
-            max_token_size=8192,
-            func=embedding_func,
-        ),
-        graph_storage="NetworkXStorage",
-        chunk_token_size=900,
-        chunk_overlap_token_size=100,
-        entity_extraction_use_json=True,
-        entity_extract_max_gleaning=2,
-        top_k=20,
+        embedding_func=make_embedding_func(),
+        graph_storage=config.lightrag.graph_storage,
+        chunk_token_size=config.lightrag.chunk_token_size,
+        chunk_overlap_token_size=config.lightrag.chunk_overlap_token_size,
+        entity_extraction_use_json=config.lightrag.entity_extraction_use_json,
+        entity_extract_max_gleaning=config.lightrag.entity_extract_max_gleaning,
+        top_k=config.lightrag.top_k,
     )
 
     await rag.initialize_storages()
-    log("LightRAG 스토리지 초기화 완료")
+    _log("LightRAG 스토리지 초기화 완료")
 
     # ── 1. Wiki .md 파일 인덱싱 ──
     md_files = sorted(glob.glob(f"{VAULT}/**/*.md", recursive=True))
-    # 파일럿에서 이미 인덱싱한 3개 파일은 스킵 (doc_status에 기록됨)
-    log(f"Wiki 파일 수: {len(md_files)}")
+    _log(f"Wiki 파일 수: {len(md_files)}")
 
-    indexed = 0
-    skipped = 0
-    errors = 0
+    wiki_indexed = 0
+    wiki_skipped = 0
+    wiki_errors = 0
     for i, md_file in enumerate(md_files):
         try:
             with open(md_file, "r", encoding="utf-8") as f:
                 content = f.read()
-            if len(content) < 50:
-                skipped += 1
+            if len(content) < min_content_length:
+                wiki_skipped += 1
                 continue
 
             rel_path = os.path.relpath(md_file, VAULT)
-            log(f"[{i+1}/{len(md_files)}] 인덱싱: {rel_path} ({len(content):,} 자)")
+            _log(f"[{i+1}/{len(md_files)}] 인덱싱: {rel_path} ({len(content):,} 자)")
             await rag.ainsert(content)
-            indexed += 1
-            log(f"  ✅ 완료 (누적: {indexed})")
+            wiki_indexed += 1
+            _log(f"  ✅ 완료 (누적: {wiki_indexed})")
         except Exception as e:
-            errors += 1
-            log(f"  ❌ 에러: {e}")
+            wiki_errors += 1
+            _log(f"  ❌ 에러: {e}")
 
-    log(f"\nWiki 인덱싱 완료: {indexed}개 성공, {skipped}개 스킵, {errors}개 에러")
+    _log(f"\nWiki 인덱싱 완료: {wiki_indexed}개 성공, {wiki_skipped}개 스킵, {wiki_errors}개 에러")
 
-    # ── 2. 책 2권 인덱싱 ──
-    books = [
-        ("/tmp/wikidocs_full_book.txt", "book_19686"),
-        ("/tmp/wikidocs2_full_book.txt", "book_19414"),
-    ]
-
-    for book_path, book_name in books:
+    # ── 2. 책 인덱싱 ──
+    book_indexed = 0
+    book_errors = 0
+    for book_path, book_name in book_paths:
         if not os.path.exists(book_path):
-            log(f"❌ 책 파일 없음: {book_path}")
+            _log(f"❌ 책 파일 없음: {book_path}")
             continue
         with open(book_path, "r", encoding="utf-8") as f:
             content = f.read()
-        log(f"\n책 인덱싱: {book_name} ({len(content):,} 자)")
+        _log(f"\n책 인덱싱: {book_name} ({len(content):,} 자)")
         try:
             await rag.ainsert(content)
-            log(f"  ✅ 완료")
+            book_indexed += 1
+            _log("  ✅ 완료")
         except Exception as e:
-            log(f"  ❌ 에러: {e}")
+            book_errors += 1
+            _log(f"  ❌ 에러: {e}")
 
     # ── 3. 결과 리포트 ──
+    graph_nodes = 0
+    graph_edges = 0
     import networkx as nx
     graph_path = os.path.join(WORKING_DIR, "graph_chunk_entity_relation.graphml")
     if os.path.exists(graph_path):
         G = nx.read_graphml(graph_path)
-        log(f"\n{'='*60}")
-        log("최종 그래프 통계")
-        log(f"{'='*60}")
-        log(f"노드: {G.number_of_nodes()}")
-        log(f"엣지: {G.number_of_edges()}")
+        graph_nodes = G.number_of_nodes()
+        graph_edges = G.number_of_edges()
+        _log(f"\n{'='*60}")
+        _log("최종 그래프 통계")
+        _log(f"{'='*60}")
+        _log(f"노드: {graph_nodes}")
+        _log(f"엣지: {graph_edges}")
 
     # 워크스페이스 파일 크기
     total_size = 0
@@ -168,9 +151,20 @@ async def main():
         if os.path.isfile(fpath):
             size = os.path.getsize(fpath)
             total_size += size
-            log(f"  {f}: {size:,} 바이트")
-    log(f"총 크기: {total_size:,} 바이트 ({total_size/1024/1024:.1f} MB)")
-    log("전체 인덱싱 완료!")
+            _log(f"  {f}: {size:,} 바이트")
+    _log(f"총 크기: {total_size:,} 바이트 ({total_size/1024/1024:.1f} MB)")
+    _log("전체 인덱싱 완료!")
+
+    return {
+        "wiki_indexed": wiki_indexed,
+        "wiki_skipped": wiki_skipped,
+        "wiki_errors": wiki_errors,
+        "book_indexed": book_indexed,
+        "book_errors": book_errors,
+        "graph_nodes": graph_nodes,
+        "graph_edges": graph_edges,
+    }
+
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(run_full_index())

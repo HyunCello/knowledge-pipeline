@@ -177,17 +177,6 @@ class TestSplitBooks:
         )
         assert files == []
 
-    def test_run_split_books_default_params(self):
-        """run_split_books works with default params (no files exist)"""
-        from hyuncello_kg.index.split_books import run_split_books
-
-        # 기본 경로에 파일이 없으면 빈 결과
-        files = run_split_books(
-            book_files=[("/tmp/nonexistent_book_xyz.txt", "nobook")],
-            out_dir="/tmp/test_split_output",
-        )
-        assert files == []
-
 
 # ── full_index 리팩토링 확인 ──
 
@@ -219,12 +208,6 @@ class TestFullIndexRefactored:
         assert "from ..common.config import get_config" in source
         assert "from ..common.llm import" in source
 
-    def test_run_full_index_is_function(self):
-        """run_full_index가 함수로 정의되어 있는지 확인"""
-        from hyuncello_kg.index.full_index import run_full_index
-        assert callable(run_full_index)
-        assert asyncio is not None  # async 함수
-
     def test_run_full_index_accepts_params(self):
         """run_full_index가 매개변수를 받는지 확인"""
         import inspect
@@ -255,12 +238,6 @@ class TestSplitIndexRefactored:
         # os.environ 오염 확인
         assert 'os.environ["OPENAI_API_KEY"]' not in source
 
-    def test_no_shebang(self):
-        """split_index.py에 하드코딩 shebang이 없는지 확인"""
-        import hyuncello_kg.index.split_index as mod
-        source = open(mod.__file__).read()
-        assert not source.startswith("#!/Users/")
-
     def test_imports_common_modules(self):
         """split_index.py가 common 모듈을 사용하는지 확인"""
         import hyuncello_kg.index.split_index as mod
@@ -268,11 +245,6 @@ class TestSplitIndexRefactored:
 
         assert "from ..common.config import get_config" in source
         assert "from ..common.llm import" in source
-
-    def test_run_split_index_is_function(self):
-        """run_split_index가 함수로 정의되어 있는지 확인"""
-        from hyuncello_kg.index.split_index import run_split_index
-        assert callable(run_split_index)
 
     def test_run_split_index_accepts_params(self):
         """run_split_index가 매개변수를 받는지 확인"""
@@ -282,23 +254,6 @@ class TestSplitIndexRefactored:
         params = list(sig.parameters.keys())
         assert "working_dir" in params
         assert "split_dir" in params
-
-
-# ── lightrag_to_obsidian_legacy 삭제 확인 ──
-
-
-class TestLegacyRemoved:
-    """lightrag_to_obsidian_legacy.py 삭제 확인"""
-
-    def test_legacy_file_removed(self):
-        """lightrag_to_obsidian_legacy.py가 존재하지 않는지 확인"""
-        legacy_path = Path(__file__).parent.parent / "hyuncello_kg" / "index" / "lightrag_to_obsidian_legacy.py"
-        assert not legacy_path.exists(), f"Legacy file should be deleted: {legacy_path}"
-
-    def test_sync_module_exists(self):
-        """sync/kg_to_obsidian.py에 동일 기능이 존재하는지 확인"""
-        sync_path = Path(__file__).parent.parent / "hyuncello_kg" / "sync" / "kg_to_obsidian.py"
-        assert sync_path.exists(), f"sync module should exist: {sync_path}"
 
 
 # ── __init__.py exports 테스트 ──

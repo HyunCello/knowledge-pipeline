@@ -55,7 +55,7 @@ class TestConfigLoad:
         assert isinstance(vault_path, Path)
         assert str(vault_path) == str(tmp_path / "vault")
 
-    def test_slack_config_channels_normalization(self):
+    def test_slack_config_channels_normalization(self, tmp_path):
         """Slack core_channels normalization (string to dict)"""
         from hyuncello_kg.common.config import Config
         import yaml
@@ -66,15 +66,12 @@ class TestConfigLoad:
                 "thread_merge": True,
             }
         }
-        with open("/tmp/test_slack_config.yaml", "w") as f:
-            yaml.dump(config_data, f)
+        config_file = tmp_path / "test_slack_config.yaml"
+        config_file.write_text(yaml.dump(config_data))
 
-        config = Config.load(config_path="/tmp/test_slack_config.yaml")
+        config = Config.load(config_path=str(config_file))
         assert len(config.slack.core_channels) == 2
         assert config.slack.core_channels[0] == {"name": "channel-a"}
-
-        # cleanup
-        os.unlink("/tmp/test_slack_config.yaml")
 
     def test_config_load_from_directory(self, tmp_path):
         """Config loads from config/ directory structure"""

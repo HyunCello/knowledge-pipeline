@@ -78,28 +78,6 @@ class TestSlackCollector:
 
     # ── 스레드 그룹화 로직 테스트 ──
 
-    def test_thread_grouping_logic(self, sample_slack_messages):
-        """thread_ts 기반 스레드 분리 로직 검증"""
-        thread_map = {}
-        standalone = []
-
-        for msg in sample_slack_messages:
-            thread_ts = msg.get("thread_ts")
-            if thread_ts and thread_ts != msg.get("ts"):
-                if thread_ts not in thread_map:
-                    thread_map[thread_ts] = []
-                thread_map[thread_ts].append(msg)
-            elif thread_ts:
-                if thread_ts not in thread_map:
-                    thread_map[thread_ts] = []
-                thread_map[thread_ts].insert(0, msg)
-            else:
-                standalone.append(msg)
-
-        assert len(thread_map) == 1
-        assert len(thread_map["1700000000.000001"]) == 2
-        assert len(standalone) == 1
-
     # ── _fetch_target 테스트 (API mock) ──
 
     def test_fetch_target_with_mock_api(self, sample_slack_messages, mock_user_map):

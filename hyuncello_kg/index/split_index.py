@@ -10,10 +10,11 @@ from datetime import datetime
 
 from ..common.config import get_config
 from ..common.llm import llm_model_func, make_embedding_func
+from ..common.keyword_extractor import register_new_entities
 
 from lightrag import LightRAG
 
-logger = logging.getLogger("kpipeline.index.split")
+logger = logging.getLogger("hyuncello_kg.index.split")
 
 
 def log(msg: str, log_file: str | None = None):
@@ -60,6 +61,18 @@ async def run_split_index(
     _log("=" * 60)
     _log(f"Split 장 파일 인덱싱 시작 ({MODEL_LLM} + gleaning={config.lightrag.entity_extract_max_gleaning})")
     _log("=" * 60)
+
+    # ── 인덱싱 전 노드 수 기록 ──
+    prev_node_count = 0
+    try:
+        import networkx as nx
+        graph_path = os.path.join(WORKING_DIR, "graph_chunk_entity_relation.graphml")
+        if os.path.exists(graph_path):
+            G_pre = nx.read_graphml(graph_path)
+            prev_node_count = G_pre.number_of_nodes()
+    except Exception:
+        pass
+    _log(f"인덱싱 전 노드 수: {prev_node_count}")
 
     # LightRAG 인스턴스
     rag = LightRAG(
@@ -120,6 +133,17 @@ async def run_split_index(
         _log(f"엣지: {graph_edges}")
 
     _log(f"\n인덱싱 완료: {indexed}개 성공, {skipped}개 스킵, {errors}개 에러")
+
+    # ── B: 신규 엔티티 → 키워드 자동 등록 ──
+    try:
+        new_entities = register_new_entities(WORKING_DIR, prev_node_count)
+        if new_entities:
+            _log(f"🔑 신규 엔티티 키워드 자동 등록: {len(new_entities)}개 → {new_entities[:10]}")
+        else:
+            _log("🔑 신규 엔티티 키워드 등록: 없음")
+    except Exception as e:
+        _log(f"⚠️ 키워드 자동 등록 에러 (무시): {e}")
+
     _log("Split 장 파일 인덱싱 종료!")
 
     return {

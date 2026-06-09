@@ -10,7 +10,7 @@ from pathlib import Path
 from .base import BaseCollector, SourceRecord
 from ..common.slack_api import SlackAPI
 
-logger = logging.getLogger("kpipeline.ingest.slack")
+logger = logging.getLogger("hyuncello_kg.ingest.slack")
 
 
 class SlackCollector(BaseCollector):

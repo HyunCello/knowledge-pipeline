@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from glob import glob
 
-# 프로젝트 루트 자동 감지
-PROJECT_ROOT = Path(__file__).parent.parent
+# 프로젝트 루트 자동 감지 (hyuncello_kg/common/config.py → 3단계 위 = 프로젝트 루트)
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def deep_merge(base: dict, override: dict) -> dict:

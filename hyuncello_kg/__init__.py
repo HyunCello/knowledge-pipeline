@@ -1,7 +1,7 @@
 """KG²RAG — Knowledge Graph + RAG Pipeline"""
 import logging
 
-logger = logging.getLogger("kpipeline")
+logger = logging.getLogger("hyuncello_kg")
 logger.setLevel(logging.INFO)
 
 if not logger.handlers:

@@ -14,8 +14,9 @@ class SearchResult:
 
 @dataclass
 class QueryResult:
-    answer: str
+    answer: str | None
     search_results: list[SearchResult] = field(default_factory=list)
     vector_count: int = 0
     kg_count: int = 0
     keyword_count: int = 0
+    search_only: bool = False

@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch, PropertyMock
 from datetime import datetime
 
-from kpipeline.ingest.base import SourceRecord
+from hyuncello_kg.ingest.base import SourceRecord
 
 
 # ══════════════════════════════════════
@@ -15,11 +15,11 @@ from kpipeline.ingest.base import SourceRecord
 # ══════════════════════════════════════
 
 class TestSlackCollector:
-    """kpipeline.ingest.slack_collector 모듈 테스트"""
+    """hyuncello_kg.ingest.slack_collector 모듈 테스트"""
 
     def _make_collector(self, source_cfg=None, ingest_cfg=None):
         """BaseCollector 상속 SlackCollector 인스턴스 생성 (API mock)"""
-        from kpipeline.ingest.slack_collector import SlackCollector
+        from hyuncello_kg.ingest.slack_collector import SlackCollector
 
         source_cfg = source_cfg or {}
         ingest_cfg = ingest_cfg or {"dry_run": True}
@@ -213,19 +213,19 @@ class TestSlackCollector:
 
     def test_to_slack_ts_iso(self):
         """ISO → Unix 타임스탬프 변환"""
-        from kpipeline.ingest.slack_collector import SlackCollector
+        from hyuncello_kg.ingest.slack_collector import SlackCollector
         result = SlackCollector._to_slack_ts("2026-06-08T00:00:00+00:00")
         # Unix 타임스탬프 문자열
         assert float(result) > 0
 
     def test_to_slack_ts_none(self):
         """None → None"""
-        from kpipeline.ingest.slack_collector import SlackCollector
+        from hyuncello_kg.ingest.slack_collector import SlackCollector
         assert SlackCollector._to_slack_ts(None) is None
 
     def test_to_slack_ts_already_unix(self):
         """이미 Unix 타임스탬프인 경우 그대로 반환"""
-        from kpipeline.ingest.slack_collector import SlackCollector
+        from hyuncello_kg.ingest.slack_collector import SlackCollector
         result = SlackCollector._to_slack_ts("1700000000.000001")
         assert result == "1700000000.000001"
 
@@ -243,10 +243,10 @@ class TestSlackCollector:
 # ══════════════════════════════════════
 
 class TestLinearCollector:
-    """kpipeline.ingest.linear_collector 모듈 테스트"""
+    """hyuncello_kg.ingest.linear_collector 모듈 테스트"""
 
     def _make_collector(self, source_cfg=None, ingest_cfg=None):
-        from kpipeline.ingest.linear_collector import LinearCollector
+        from hyuncello_kg.ingest.linear_collector import LinearCollector
 
         source_cfg = source_cfg or {}
         ingest_cfg = ingest_cfg or {"dry_run": True}
@@ -454,10 +454,10 @@ class TestLinearCollector:
 # ══════════════════════════════════════
 
 class TestNotionCollector:
-    """kpipeline.ingest.notion_collector 모듈 테스트"""
+    """hyuncello_kg.ingest.notion_collector 모듈 테스트"""
 
     def _make_collector(self, source_cfg=None, ingest_cfg=None):
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
 
         source_cfg = source_cfg or {}
         ingest_cfg = ingest_cfg or {"dry_run": True}
@@ -470,7 +470,7 @@ class TestNotionCollector:
 
     def test_extract_title_from_properties(self):
         """속성에서 제목 추출"""
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         row = {
             "properties": {
                 "이름": {
@@ -484,7 +484,7 @@ class TestNotionCollector:
 
     def test_extract_title_from_top_level(self):
         """최상위 title 필드에서 추출"""
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         page = {
             "title": [{"plain_text": "최상위 제목"}],
         }
@@ -493,14 +493,14 @@ class TestNotionCollector:
 
     def test_extract_title_string(self):
         """title이 문자열인 경우"""
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         page = {"title": "문자열 제목"}
         title = NotionCollector._extract_title(page)
         assert title == "문자열 제목"
 
     def test_extract_title_empty(self):
         """제목 없음 → 빈 문자열"""
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         page = {"properties": {}}
         title = NotionCollector._extract_title(page)
         assert title == ""
@@ -508,57 +508,57 @@ class TestNotionCollector:
     # ── _property_to_str 테스트 ──
 
     def test_property_to_str_title(self):
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         result = NotionCollector._property_to_str({"type": "title", "title": [{"plain_text": "안녕"}]})
         assert result == "안녕"
 
     def test_property_to_str_rich_text(self):
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         result = NotionCollector._property_to_str({"type": "rich_text", "rich_text": [{"plain_text": "hello"}]})
         assert result == "hello"
 
     def test_property_to_str_select(self):
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         result = NotionCollector._property_to_str({"type": "select", "select": {"name": "Done"}})
         assert result == "Done"
 
     def test_property_to_str_multi_select(self):
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         result = NotionCollector._property_to_str({"type": "multi_select", "multi_select": [{"name": "A"}, {"name": "B"}]})
         assert result == "A, B"
 
     def test_property_to_str_date(self):
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         result = NotionCollector._property_to_str({"type": "date", "date": {"start": "2026-06-08", "end": ""}})
         assert result == "2026-06-08"
 
     def test_property_to_str_date_range(self):
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         result = NotionCollector._property_to_str({"type": "date", "date": {"start": "2026-06-01", "end": "2026-06-08"}})
         assert result == "2026-06-01~2026-06-08"
 
     def test_property_to_str_checkbox(self):
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         assert NotionCollector._property_to_str({"type": "checkbox", "checkbox": True}) == "✅"
         assert NotionCollector._property_to_str({"type": "checkbox", "checkbox": False}) == "☐"
 
     def test_property_to_str_number(self):
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         result = NotionCollector._property_to_str({"type": "number", "number": 42})
         assert result == "42"
 
     def test_property_to_str_url(self):
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         result = NotionCollector._property_to_str({"type": "url", "url": "https://example.com"})
         assert result == "https://example.com"
 
     def test_property_to_str_email(self):
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         result = NotionCollector._property_to_str({"type": "email", "email": "test@test.com"})
         assert result == "test@test.com"
 
     def test_property_to_str_unknown(self):
-        from kpipeline.ingest.notion_collector import NotionCollector
+        from hyuncello_kg.ingest.notion_collector import NotionCollector
         result = NotionCollector._property_to_str({"type": "phone_number", "phone_number": "010-1234-5678"})
         assert result == ""
 

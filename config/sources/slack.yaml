@@ -2,15 +2,15 @@
 enabled: true
 token_key: "SLACK_USER_TOKEN"
 channels:
-  - id: "C083MAZ40U8"
+  - id: "C0981T3Q2RK"
     name: "0_arobot_sw2"
-  - id: ""
+  - id: "C082XRKTYRM"
     name: "02_team-leader"
-  - id: ""
+  - id: "C081ADCV8FQ"
     name: "03_team-nav"
-  - id: ""
+  - id: "C081DVD01CM"
     name: "02_software"
-  - id: ""
+  - id: "C081SD86RGU"
     name: "00_general"
 thread_merge: true
 include_files: false

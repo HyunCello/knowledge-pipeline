@@ -3,7 +3,7 @@ wikidocs 책을 장(chapter) 단위로 split
 Large document → ainsert() 시 SIGTERM 방지용
 
 사용법:
-  python -m kpipeline.index.split_books
+  python -m hyuncello_kg.index.split_books
   또는 run_split_books() 함수 호출
 
 입력: 책 파일 경로 (매개변수화)

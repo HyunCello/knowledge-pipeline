@@ -9,7 +9,7 @@ from pathlib import Path
 from .base import BaseCollector, SourceRecord
 from ..common.notion_api import NotionAPI
 
-logger = logging.getLogger("kpipeline.ingest.notion")
+logger = logging.getLogger("hyuncello_kg.ingest.notion")
 
 
 class NotionCollector(BaseCollector):

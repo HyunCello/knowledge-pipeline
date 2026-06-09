@@ -5,28 +5,43 @@
 Critical 버그 수정:
 - asyncio import 모듈 상단으로 이동
 - 삼중 검색 병렬 실행 (asyncio.gather)
+
+fast 모드:
+- fast=True: Kiwi 로컬 키워드 추출 + 검색 결과만 반환 (LLM 스킵)
+- fast=False: 기존 동작 (LLM 키워드 추출 + LLM 답변 생성)
 """
 import asyncio
 
 from ..common.config import get_config
+from ..common.keyword_extractor import extract_keywords as kiwi_extract_keywords
 from .types import SearchResult, QueryResult
 from .vector_search import vector_search
 from .graph_search import graph_search
 from .keyword_search import keyword_search, build_fts5_index
-from .llm_generator import extract_keywords, generate_answer
+from .llm_generator import extract_keywords as llm_extract_keywords, generate_answer
 from .rrf import rrf_merge
 
 
-async def triple_query(query: str, top_k: int = 10) -> QueryResult:
-    """삼중 쿼리: 벡터 + KG + 키워드 → RRF → LLM"""
+async def triple_query(query: str, top_k: int = 10, fast: bool = False) -> QueryResult:
+    """삼중 쿼리: 벡터 + KG + 키워드 → RRF → (fast=False) LLM
+
+    Args:
+        query: 질문 텍스트
+        top_k: 검색 결과 수
+        fast: True=Kiwi 키워드+검색결과만, False=LLM 키워드+LLM 답변생성
+    """
     config = get_config()
 
     print(f"\n{'='*60}")
     print(f"질문: {query}")
+    print(f"모드: {'FAST (Kiwi)' if fast else 'NORMAL (LLM)'}")
     print(f"{'='*60}")
 
-    # 1) 키워드 추출
-    keywords = await extract_keywords(query)
+    # 1) 키워드 추출 (모드 분기)
+    if fast:
+        keywords = kiwi_extract_keywords(query)
+    else:
+        keywords = await llm_extract_keywords(query)
     print(f"키워드: {keywords}")
 
     # 2) 삼중 검색 (병렬)
@@ -44,7 +59,17 @@ async def triple_query(query: str, top_k: int = 10) -> QueryResult:
     merged = rrf_merge([vector_results, kg_results, kw_results], k=config.query.rrf_k)
     print(f"RRF 병합: {len(merged)}개")
 
-    # 4) LLM 응답
+    # 4) LLM 응답 (fast=False만)
+    if fast:
+        return QueryResult(
+            answer=None,
+            search_results=merged,
+            vector_count=len(vector_results),
+            kg_count=len(kg_results),
+            keyword_count=len(kw_results),
+            search_only=True,
+        )
+
     answer = await generate_answer(query, merged, max_tokens=config.query.max_context_tokens)
 
     return QueryResult(
@@ -53,6 +78,7 @@ async def triple_query(query: str, top_k: int = 10) -> QueryResult:
         vector_count=len(vector_results),
         kg_count=len(kg_results),
         keyword_count=len(kw_results),
+        search_only=False,
     )
 
 
@@ -78,7 +104,6 @@ async def main():
         for i, sr in enumerate(result.search_results[:3], start=1):
             print(f"  [{i}] ({sr.source}) {sr.doc_id}: {sr.content[:80]}...")
         print()
-
 
 if __name__ == "__main__":
     asyncio.run(main())

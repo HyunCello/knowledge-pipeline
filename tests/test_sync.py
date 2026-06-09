@@ -10,11 +10,11 @@ from unittest.mock import patch, MagicMock
 
 
 class TestKgToObsidian:
-    """kpipeline.sync.kg_to_obsidian 모듈 테스트"""
+    """hyuncello_kg.sync.kg_to_obsidian 모듈 테스트"""
 
     def test_safe_filename(self):
         """파일명 안전 문자 치환"""
-        from kpipeline.sync.kg_to_obsidian import safe_filename
+        from hyuncello_kg.sync.kg_to_obsidian import safe_filename
 
         assert safe_filename("a/b:c?d") == "a_b_c_d"
         assert safe_filename("정상이름") == "정상이름"
@@ -22,7 +22,7 @@ class TestKgToObsidian:
 
     def test_generate_obsidian_notes(self, sample_graph, tmp_path, mock_config):
         """GraphML → Obsidian MD 변환 (mock config)"""
-        from kpipeline.sync.kg_to_obsidian import generate_obsidian_notes
+        from hyuncello_kg.sync.kg_to_obsidian import generate_obsidian_notes
 
         # GraphML 파일로 저장
         graphml_path = tmp_path / "test.graphml"
@@ -31,8 +31,8 @@ class TestKgToObsidian:
         output_dir = tmp_path / "wiki" / "e"
         output_dir.mkdir(parents=True)
 
-        with patch("kpipeline.sync.kg_to_obsidian.get_config", return_value=mock_config):
-            with patch("kpipeline.sync.kg_to_obsidian.load_graph", return_value=sample_graph):
+        with patch("hyuncello_kg.sync.kg_to_obsidian.get_config", return_value=mock_config):
+            with patch("hyuncello_kg.sync.kg_to_obsidian.load_graph", return_value=sample_graph):
                 result = generate_obsidian_notes(
                     graphml_path=str(graphml_path),
                     output_dir=str(output_dir),
@@ -45,7 +45,7 @@ class TestKgToObsidian:
 
     def test_generate_obsidian_notes_with_existing(self, sample_graph, tmp_path, mock_config):
         """기존 수동 엔티티 병합"""
-        from kpipeline.sync.kg_to_obsidian import generate_obsidian_notes
+        from hyuncello_kg.sync.kg_to_obsidian import generate_obsidian_notes
 
         output_dir = tmp_path / "wiki" / "e"
         output_dir.mkdir(parents=True)
@@ -55,8 +55,8 @@ class TestKgToObsidian:
         existing_dir.mkdir()
         (existing_dir / "김유현.md").write_text("---\ntype: entity\n---\n\n수동 작성 내용\n")
 
-        with patch("kpipeline.sync.kg_to_obsidian.get_config", return_value=mock_config):
-            with patch("kpipeline.sync.kg_to_obsidian.load_graph", return_value=sample_graph):
+        with patch("hyuncello_kg.sync.kg_to_obsidian.get_config", return_value=mock_config):
+            with patch("hyuncello_kg.sync.kg_to_obsidian.load_graph", return_value=sample_graph):
                 result = generate_obsidian_notes(
                     output_dir=str(output_dir),
                     degree_threshold=1,
@@ -68,13 +68,13 @@ class TestKgToObsidian:
 
     def test_generate_obsidian_notes_degree_threshold(self, sample_graph, tmp_path, mock_config):
         """degree_threshold에 따른 필터링"""
-        from kpipeline.sync.kg_to_obsidian import generate_obsidian_notes
+        from hyuncello_kg.sync.kg_to_obsidian import generate_obsidian_notes
 
         output_dir = tmp_path / "wiki" / "e"
         output_dir.mkdir(parents=True)
 
-        with patch("kpipeline.sync.kg_to_obsidian.get_config", return_value=mock_config):
-            with patch("kpipeline.sync.kg_to_obsidian.load_graph", return_value=sample_graph):
+        with patch("hyuncello_kg.sync.kg_to_obsidian.get_config", return_value=mock_config):
+            with patch("hyuncello_kg.sync.kg_to_obsidian.load_graph", return_value=sample_graph):
                 result_low = generate_obsidian_notes(
                     output_dir=str(output_dir),
                     degree_threshold=1,
@@ -92,13 +92,13 @@ class TestKgToObsidian:
 
     def test_obsidian_note_frontmatter(self, sample_graph, tmp_path, mock_config):
         """생성된 MD의 frontmatter 검증"""
-        from kpipeline.sync.kg_to_obsidian import generate_obsidian_notes
+        from hyuncello_kg.sync.kg_to_obsidian import generate_obsidian_notes
 
         output_dir = tmp_path / "wiki" / "e"
         output_dir.mkdir(parents=True)
 
-        with patch("kpipeline.sync.kg_to_obsidian.get_config", return_value=mock_config):
-            with patch("kpipeline.sync.kg_to_obsidian.load_graph", return_value=sample_graph):
+        with patch("hyuncello_kg.sync.kg_to_obsidian.get_config", return_value=mock_config):
+            with patch("hyuncello_kg.sync.kg_to_obsidian.load_graph", return_value=sample_graph):
                 generate_obsidian_notes(
                     output_dir=str(output_dir),
                     degree_threshold=1,
@@ -121,17 +121,17 @@ class TestKgToObsidian:
 
 
 class TestMocGenerator:
-    """kpipeline.sync.moc_generator 모듈 테스트"""
+    """hyuncello_kg.sync.moc_generator 모듈 테스트"""
 
     def test_generate_mocs(self, sample_graph, tmp_path, mock_config):
         """MOC 허브 노트들 생성"""
-        from kpipeline.sync.moc_generator import generate_mocs
+        from hyuncello_kg.sync.moc_generator import generate_mocs
 
         output_dir = tmp_path / "wiki" / "_moc"
         output_dir.mkdir(parents=True)
 
-        with patch("kpipeline.sync.moc_generator.get_config", return_value=mock_config):
-            with patch("kpipeline.sync.moc_generator.load_graph", return_value=sample_graph):
+        with patch("hyuncello_kg.sync.moc_generator.get_config", return_value=mock_config):
+            with patch("hyuncello_kg.sync.moc_generator.load_graph", return_value=sample_graph):
                 created_files = generate_mocs(
                     output_dir=str(output_dir),
                     verbose=False,
@@ -146,13 +146,13 @@ class TestMocGenerator:
 
     def test_moc_contains_dataview(self, sample_graph, tmp_path, mock_config):
         """MOC 파일에 dataview 쿼리 포함"""
-        from kpipeline.sync.moc_generator import generate_mocs
+        from hyuncello_kg.sync.moc_generator import generate_mocs
 
         output_dir = tmp_path / "wiki" / "_moc"
         output_dir.mkdir(parents=True)
 
-        with patch("kpipeline.sync.moc_generator.get_config", return_value=mock_config):
-            with patch("kpipeline.sync.moc_generator.load_graph", return_value=sample_graph):
+        with patch("hyuncello_kg.sync.moc_generator.get_config", return_value=mock_config):
+            with patch("hyuncello_kg.sync.moc_generator.load_graph", return_value=sample_graph):
                 generate_mocs(output_dir=str(output_dir), verbose=False)
 
         # MOC 파일 중 하나 검사
@@ -164,13 +164,13 @@ class TestMocGenerator:
 
     def test_moc_frontmatter(self, sample_graph, tmp_path, mock_config):
         """MOC 파일 frontmatter 검증"""
-        from kpipeline.sync.moc_generator import generate_mocs
+        from hyuncello_kg.sync.moc_generator import generate_mocs
 
         output_dir = tmp_path / "wiki" / "_moc"
         output_dir.mkdir(parents=True)
 
-        with patch("kpipeline.sync.moc_generator.get_config", return_value=mock_config):
-            with patch("kpipeline.sync.moc_generator.load_graph", return_value=sample_graph):
+        with patch("hyuncello_kg.sync.moc_generator.get_config", return_value=mock_config):
+            with patch("hyuncello_kg.sync.moc_generator.load_graph", return_value=sample_graph):
                 generate_mocs(output_dir=str(output_dir), verbose=False)
 
         moc_files = list(output_dir.glob("moc-*.md"))
@@ -184,11 +184,11 @@ class TestMocGenerator:
 
 
 class TestValidator:
-    """kpipeline.sync.validator 모듈 테스트"""
+    """hyuncello_kg.sync.validator 모듈 테스트"""
 
     def test_validate_clean_obsidian(self, tmp_path, mock_config):
         """정상 Obsidian 파일 → 에러 없음"""
-        from kpipeline.sync.validator import validate_obsidian
+        from hyuncello_kg.sync.validator import validate_obsidian
 
         e_dir = tmp_path / "wiki" / "e"
         e_dir.mkdir(parents=True)
@@ -207,7 +207,7 @@ degree: 5
 """
         (e_dir / "김유현.md").write_text(content, encoding="utf-8")
 
-        with patch("kpipeline.sync.validator.get_config", return_value=mock_config):
+        with patch("hyuncello_kg.sync.validator.get_config", return_value=mock_config):
             result = validate_obsidian(e_dir=str(e_dir), verbose=False)
 
         assert result["total"] == 1
@@ -215,7 +215,7 @@ degree: 5
 
     def test_validate_missing_frontmatter(self, tmp_path, mock_config):
         """frontmatter 없는 파일 → 에러"""
-        from kpipeline.sync.validator import validate_obsidian
+        from hyuncello_kg.sync.validator import validate_obsidian
 
         e_dir = tmp_path / "wiki" / "e"
         e_dir.mkdir(parents=True)
@@ -223,7 +223,7 @@ degree: 5
         # frontmatter 없는 파일
         (e_dir / "bad.md").write_text("# 제목\n\n내용\n", encoding="utf-8")
 
-        with patch("kpipeline.sync.validator.get_config", return_value=mock_config):
+        with patch("hyuncello_kg.sync.validator.get_config", return_value=mock_config):
             result = validate_obsidian(e_dir=str(e_dir), verbose=False)
 
         assert result["total"] == 1
@@ -232,7 +232,7 @@ degree: 5
 
     def test_validate_missing_required_fields(self, tmp_path, mock_config):
         """필수 필드 누락 → 에러"""
-        from kpipeline.sync.validator import validate_obsidian
+        from hyuncello_kg.sync.validator import validate_obsidian
 
         e_dir = tmp_path / "wiki" / "e"
         e_dir.mkdir(parents=True)
@@ -241,7 +241,7 @@ degree: 5
         content = "---\ntype: entity\n---\n\n내용\n"
         (e_dir / "incomplete.md").write_text(content, encoding="utf-8")
 
-        with patch("kpipeline.sync.validator.get_config", return_value=mock_config):
+        with patch("hyuncello_kg.sync.validator.get_config", return_value=mock_config):
             result = validate_obsidian(e_dir=str(e_dir), verbose=False)
 
         assert result["total"] == 1
@@ -250,7 +250,7 @@ degree: 5
 
     def test_validate_invalid_entity_type(self, tmp_path, mock_config):
         """알 수 없는 entity_type → 에러"""
-        from kpipeline.sync.validator import validate_obsidian
+        from hyuncello_kg.sync.validator import validate_obsidian
 
         e_dir = tmp_path / "wiki" / "e"
         e_dir.mkdir(parents=True)
@@ -266,7 +266,7 @@ degree: 3
 """
         (e_dir / "test.md").write_text(content, encoding="utf-8")
 
-        with patch("kpipeline.sync.validator.get_config", return_value=mock_config):
+        with patch("hyuncello_kg.sync.validator.get_config", return_value=mock_config):
             result = validate_obsidian(e_dir=str(e_dir), verbose=False)
 
         assert len(result["errors"]) > 0
@@ -274,7 +274,7 @@ degree: 3
 
     def test_validate_filename_kg_id_mismatch(self, tmp_path, mock_config):
         """파일명과 kg_id 불일치 → 경고"""
-        from kpipeline.sync.validator import validate_obsidian
+        from hyuncello_kg.sync.validator import validate_obsidian
 
         e_dir = tmp_path / "wiki" / "e"
         e_dir.mkdir(parents=True)
@@ -290,19 +290,19 @@ degree: 3
 """
         (e_dir / "다른이름.md").write_text(content, encoding="utf-8")
 
-        with patch("kpipeline.sync.validator.get_config", return_value=mock_config):
+        with patch("hyuncello_kg.sync.validator.get_config", return_value=mock_config):
             result = validate_obsidian(e_dir=str(e_dir), verbose=False)
 
         assert len(result["warnings"]) >= 0  # kg_id와 파일명 비교
 
     def test_validate_empty_dir(self, tmp_path, mock_config):
         """빈 디렉토리 → 0 files"""
-        from kpipeline.sync.validator import validate_obsidian
+        from hyuncello_kg.sync.validator import validate_obsidian
 
         e_dir = tmp_path / "wiki" / "e"
         e_dir.mkdir(parents=True)
 
-        with patch("kpipeline.sync.validator.get_config", return_value=mock_config):
+        with patch("hyuncello_kg.sync.validator.get_config", return_value=mock_config):
             result = validate_obsidian(e_dir=str(e_dir), verbose=False)
 
         assert result["total"] == 0
@@ -310,7 +310,7 @@ degree: 3
 
     def test_validate_degree_not_number(self, tmp_path, mock_config):
         """degree가 숫자가 아님 → 경고"""
-        from kpipeline.sync.validator import validate_obsidian
+        from hyuncello_kg.sync.validator import validate_obsidian
 
         e_dir = tmp_path / "wiki" / "e"
         e_dir.mkdir(parents=True)
@@ -326,7 +326,7 @@ degree: "not_a_number"
 """
         (e_dir / "test.md").write_text(content, encoding="utf-8")
 
-        with patch("kpipeline.sync.validator.get_config", return_value=mock_config):
+        with patch("hyuncello_kg.sync.validator.get_config", return_value=mock_config):
             result = validate_obsidian(e_dir=str(e_dir), verbose=False)
 
         assert any("degree" in w for w in result["warnings"])

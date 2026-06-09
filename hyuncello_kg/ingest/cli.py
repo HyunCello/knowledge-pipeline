@@ -1,5 +1,5 @@
 """
-kpipeline ingest CLI — Typer 기반
+hyuncello_kg ingest CLI — Typer 기반
 """
 import typer
 import logging
@@ -7,7 +7,7 @@ from typing import Optional
 from .orchestrator import Orchestrator
 from ..common.config import get_config
 
-app = typer.Typer(name="kpipeline-ingest", help="데이터 수집 CLI")
+app = typer.Typer(name="hyuncello_kg-ingest", help="데이터 수집 CLI")
 
 # 로깅 설정
 logging.basicConfig(

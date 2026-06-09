@@ -1,7 +1,7 @@
 [project]
-name = "kpipeline"
+name = "hyuncello-kg"
 version = "0.1.0"
-description = "Knowledge Pipeline: ingest → index → refine → sync → query"
+description = "HyunCello KG: Knowledge Graph + RAG Pipeline (ingest → index → refine → sync → query)"
 requires-python = ">=3.11"
 dependencies = [
     "lightrag-hku>=1.5",
@@ -10,14 +10,15 @@ dependencies = [
     "httpx>=0.27",
     "pyyaml>=6.0",
     "typer>=0.12",
+    "kiwipiepy>=0.18",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "pytest-asyncio"]
 
 [project.scripts]
-kpipeline-query = "kpipeline.query.triple_query:main"
-kpipeline = "kpipeline.ingest.cli:main"
+hyuncello-kg-query = "hyuncello_kg.query.triple_query:main"
+hyuncello-kg = "hyuncello_kg.ingest.cli:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

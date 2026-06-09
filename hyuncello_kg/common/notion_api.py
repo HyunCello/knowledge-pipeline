@@ -6,7 +6,7 @@ import logging
 from typing import Any, Iterator
 from .base_api import BaseAPIClient
 
-logger = logging.getLogger("kpipeline")
+logger = logging.getLogger("hyuncello_kg")
 
 
 class NotionAPI(BaseAPIClient):

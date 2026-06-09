@@ -7,7 +7,7 @@ import logging
 from typing import Any, Iterator
 from .base_api import BaseAPIClient
 
-logger = logging.getLogger("kpipeline")
+logger = logging.getLogger("hyuncello_kg")
 
 # 기본 쿼리 프래그먼트
 ISSUE_FIELDS = """

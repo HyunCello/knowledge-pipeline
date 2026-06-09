@@ -9,7 +9,7 @@ import httpx
 from typing import Any
 from .base_api import BaseAPIClient
 
-logger = logging.getLogger("kpipeline")
+logger = logging.getLogger("hyuncello_kg")
 
 
 class SlackAPI(BaseAPIClient):

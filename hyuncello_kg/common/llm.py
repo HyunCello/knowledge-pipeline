@@ -8,7 +8,7 @@ import numpy as np
 from .config import get_config
 from .api import load_llm_credentials
 
-logger = logging.getLogger("kpipeline.llm")
+logger = logging.getLogger("hyuncello_kg.llm")
 
 # ── 모듈 수준 httpx 클라이언트 (지연 초기화) ──
 _http_client: httpx.Client | None = None

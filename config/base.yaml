@@ -1,4 +1,4 @@
-# kpipeline 공통 설정
+# hyuncello-kg 공통 설정
 paths:
   vault: "~/Library/Mobile Documents/iCloud~md~obsidian/Documents/HyunCello/HyunCello_WIKI"
   lightrag_workspace: "~/.hermes/lightrag_workspace"

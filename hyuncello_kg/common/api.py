@@ -63,19 +63,22 @@ def load_llm_credentials() -> tuple[str | None, str]:
 
     # 1. 명시적 LLM 키 우선
     api_key = None
-    for key in ["GLM_API_KEY", "OPENAI_API_KEY", "AROBOT_API_KEY"]:
+    for key in ["AROBOT_API_KEY", "AEIROBOT_LLM_KEY", "API_SERVER_KEY", "GLM_API_KEY", "OPENAI_API_KEY"]:
         if key in env:
             api_key = env[key]
             break
 
     # 2. load_api_key 폴백
     if not api_key:
-        api_key = load_api_key("GLM_API_KEY")
+        for key in ["AROBOT_API_KEY", "AEIROBOT_LLM_KEY", "API_SERVER_KEY", "GLM_API_KEY"]:
+            api_key = load_api_key(key)
+            if api_key:
+                break
 
     # 3. None이면 명시적 에러 로깅
     if not api_key:
         import logging
-        logging.getLogger("kpipeline").warning("LLM API 키를 찾을 수 없습니다")
+        logging.getLogger("hyuncello_kg").warning("LLM API 키를 찾을 수 없습니다")
 
     api_base = os.environ.get("OPENAI_BASE_URL", "https://llm.arobot4all.dev/v1")
     return api_key, api_base

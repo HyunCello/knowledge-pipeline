@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, asdict
 from typing import Any
 from .base import IngestResult
 
-logger = logging.getLogger("kpipeline.ingest")
+logger = logging.getLogger("hyuncello_kg.ingest")
 
 # 지원 소스 → Collector 클래스 매핑
 SOURCE_COLLECTORS: dict[str, str] = {

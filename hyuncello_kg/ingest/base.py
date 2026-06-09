@@ -13,7 +13,7 @@ from typing import Any
 
 from ..common.config import get_config
 
-logger = logging.getLogger("kpipeline.ingest")
+logger = logging.getLogger("hyuncello_kg.ingest")
 
 
 # ──────────────────────────────────────────────

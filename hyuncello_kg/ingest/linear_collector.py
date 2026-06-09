@@ -9,7 +9,7 @@ from pathlib import Path
 from .base import BaseCollector, SourceRecord
 from ..common.linear_api import LinearAPI
 
-logger = logging.getLogger("kpipeline.ingest.linear")
+logger = logging.getLogger("hyuncello_kg.ingest.linear")
 
 
 class LinearCollector(BaseCollector):

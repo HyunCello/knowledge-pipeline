@@ -41,20 +41,58 @@ obsidian:
     - kg_id
     - degree
 
+# 구 slack 섹션 (하위호환, core_channels 유지)
 slack:
   core_channels:
-    - id: "C083MAZ40U8"
+    - id: "C0981T3Q2RK"
       name: "0_arobot_sw2"
-    - id: ""
+    - id: "C082XRKTYRM"
       name: "02_team-leader"
-    - id: ""
+    - id: "C081ADCV8FQ"
       name: "03_team-nav"
-    - id: ""
+    - id: "C081DVD01CM"
       name: "02_software"
-    - id: ""
+    - id: "C081SD86RGU"
       name: "00_general"
   thread_merge: true
   max_messages_per_channel: null
+
+# 신규 sources 섹션 — Collector가 참조
+sources:
+  slack:
+    enabled: true
+    token_key: "SLACK_USER_TOKEN"
+    channels:
+      - id: "C0981T3Q2RK"
+        name: "0_arobot_sw2"
+      - id: "C082XRKTYRM"
+        name: "02_team-leader"
+      - id: "C081ADCV8FQ"
+        name: "03_team-nav"
+      - id: "C081DVD01CM"
+        name: "02_software"
+      - id: "C081SD86RGU"
+        name: "00_general"
+    thread_merge: true
+    max_messages_per_channel: null
+  linear:
+    enabled: true
+    token_key: "LINEAR_API_KEY"
+    auth_type: "bare"
+    teams:
+      - key: "SW2"
+        id: "4b31f949-d74c-4ee6-a857-65e449ffef80"
+    include_cycles: true
+  notion:
+    enabled: true
+    token_key: "NOTION_API_KEY"
+    auth_type: "bearer"
+    api_version: "2025-09-03"
+    pages:
+      - id: "3568891f-92a7-8012-ac5c-dc4811b530c9"
+        name: "AROBOT&HERoEHS 메인"
+    include_children: true
+    max_depth: 3
 
 query:
   rrf_k: 60

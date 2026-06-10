@@ -27,3 +27,8 @@ Thumbs.db
 # Go
 go/bin/
 go/*.exe
+
+# Binary / DB
+bin/
+*.duckdb
+*.duckdb.wal

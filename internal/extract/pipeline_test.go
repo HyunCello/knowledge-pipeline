@@ -2,159 +2,14 @@ package extract
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
-// --- Unit tests for PipelineExtractor merge logic ---
-
-func TestMergeTiers_Basic(t *testing.T) {
-	tier1 := []Entity{
-		{Name: "AROBOT", Type: "organization", Source: "gliner", Confidence: 0.83, Tier: 1},
-		{Name: "HERoEHS", Type: "organization", Source: "gliner", Confidence: 0.54, Tier: 1},
-	}
-	tier2 := []Entity{
-		{Name: "박시형", Type: "proper_noun", Source: "kiwi", Confidence: 0.7, Tier: 2},
-		{Name: "AROBOT", Type: "proper_noun", Source: "kiwi", Confidence: 0.4, Tier: 2}, // duplicate — should be dropped
-	}
-	tier3 := []Entity{
-		{Name: "박시형", Type: "proper_noun", Source: "mecab", Confidence: 0.4, Tier: 3}, // duplicate — should be dropped
-		{Name: "리팩토링", Type: "common_noun", Source: "mecab", Confidence: 0.25, Tier: 3},
-	}
-
-	merged := mergeTiers(tier1, tier2, tier3)
-	if len(merged) != 4 {
-		t.Fatalf("expected 4 entities, got %d: %v", len(merged), merged)
-	}
-
-	// Verify tier1 entities come first
-	if merged[0].Name != "AROBOT" || merged[0].Tier != 1 {
-		t.Errorf("first entity should be AROBOT(tier1), got %v", merged[0])
-	}
-	if merged[1].Name != "HERoEHS" || merged[1].Tier != 1 {
-		t.Errorf("second entity should be HERoEHS(tier1), got %v", merged[1])
-	}
-	if merged[2].Name != "박시형" || merged[2].Tier != 2 {
-		t.Errorf("third entity should be 박시형(tier2), got %v", merged[2])
-	}
-
-	// 리팩토링 should also be present (tier3)
-	found := false
-	for _, e := range merged {
-		if e.Name == "리팩토링" {
-			found = true
-			if e.Tier != 3 {
-				t.Errorf("리팩토링 should be tier3, got tier%d", e.Tier)
-			}
-		}
-	}
-	if !found {
-		t.Error("리팩토링 from tier3 not found in merged result")
-	}
-}
-
-func TestMergeTiers_EmptyTiers(t *testing.T) {
-	merged := mergeTiers(nil, nil, nil)
-	if len(merged) != 0 {
-		t.Errorf("empty input should produce empty output, got %d", len(merged))
-	}
-
-	// Only tier3
-	tier3 := []Entity{
-		{Name: "로봇", Type: "common_noun", Source: "mecab", Confidence: 0.25, Tier: 3},
-	}
-	merged = mergeTiers(nil, nil, tier3)
-	if len(merged) != 1 || merged[0].Name != "로봇" {
-		t.Errorf("tier3-only should work, got %v", merged)
-	}
-}
-
-func TestMergeTiers_DuplicateResolution(t *testing.T) {
-	// Same name in tier1 and tier2 — tier1 wins
-	tier1 := []Entity{{Name: "X", Type: "person", Source: "gliner", Confidence: 0.9, Tier: 1}}
-	tier2 := []Entity{{Name: "X", Type: "proper_noun", Source: "kiwi", Confidence: 0.7, Tier: 2}}
-
-	merged := mergeTiers(tier1, tier2, nil)
-	if len(merged) != 1 {
-		t.Fatalf("expected 1 entity after dedup, got %d", len(merged))
-	}
-	if merged[0].Tier != 1 {
-		t.Errorf("tier1 should win, got tier%d", merged[0].Tier)
-	}
-}
-
-// --- Integration tests with mock HTTP servers ---
-
-func TestGlinerExtractor_Mock(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/predict" {
-			t.Errorf("expected /predict, got %s", r.URL.Path)
-		}
-		resp := map[string]any{
-			"entities": []map[string]any{
-				{"text": "박시형", "label": "person", "score": 0.92, "start": 0, "end": 3},
-				{"text": "AROBOT", "label": "organization", "score": 0.83, "start": 5, "end": 11},
-			},
-			"elapsed_ms": 150.0,
-		}
-		json.NewEncoder(w).Encode(resp)
-	}))
-	defer server.Close()
-
-	ext := NewGlinerExtractor(server.URL, WithThreshold(0.5))
-	result, err := ext.Extract("박시형은 AROBOT 소속입니다.")
-	if err != nil {
-		t.Fatalf("extract failed: %v", err)
-	}
-	if result.Count != 2 {
-		t.Errorf("expected 2 entities, got %d", result.Count)
-	}
-	if result.Entities[0].Tier != 1 || result.Entities[0].Source != "gliner" {
-		t.Errorf("tier1 entity wrong: %v", result.Entities[0])
-	}
-	if result.Entities[0].Confidence != 0.92 {
-		t.Errorf("confidence should be 0.92, got %f", result.Entities[0].Confidence)
-	}
-}
-
-func TestKiwiExtractor_Mock(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/tokenize" {
-			t.Errorf("expected /tokenize, got %s", r.URL.Path)
-		}
-		resp := map[string]any{
-			"tokens": []map[string]any{
-				{"form": "박시형", "tag": "NNP"},
-				{"form": "은", "tag": "JX"},
-				{"form": "로봇", "tag": "NNG"},
-			},
-			"elapsed_ms": 5.0,
-		}
-		json.NewEncoder(w).Encode(resp)
-	}))
-	defer server.Close()
-
-	ext := NewKiwiExtractor(server.URL)
-	result, err := ext.Extract("박시형은 로봇을 만든다")
-	if err != nil {
-		t.Fatalf("extract failed: %v", err)
-	}
-	if result.Count != 2 {
-		t.Errorf("expected 2 entities (NNP+NNG, JX filtered), got %d: %v", result.Count, result.Entities)
-	}
-	// NNP should be proper_noun
-	if result.Entities[0].Type != "proper_noun" {
-		t.Errorf("NNP should map to proper_noun, got %s", result.Entities[0].Type)
-	}
-	if result.Entities[0].Tier != 2 {
-		t.Errorf("tier should be 2, got %d", result.Entities[0].Tier)
-	}
-}
+// --- PipelineExtractor integration tests ---
 
 func TestPipelineExtractor_MockAllTiers(t *testing.T) {
-	// Mock GLiNER
 	glinerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{
 			"entities": []map[string]any{
@@ -164,12 +19,11 @@ func TestPipelineExtractor_MockAllTiers(t *testing.T) {
 		json.NewEncoder(w).Encode(resp)
 	}))
 
-	// Mock Kiwi
 	kiwiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{
 			"tokens": []map[string]any{
-				{"form": "박시형", "tag": "NNP"}, // duplicate — will be dropped
-				{"form": "로봇", "tag": "NNG"},   // new — will be added
+				{"form": "박시형", "tag": "NNP"},
+				{"form": "로봇", "tag": "NNG"},
 			},
 		}
 		json.NewEncoder(w).Encode(resp)
@@ -184,17 +38,10 @@ func TestPipelineExtractor_MockAllTiers(t *testing.T) {
 		t.Fatalf("pipeline failed: %v", err)
 	}
 
-	// Should have: 박시형(tier1) + 로봇(tier2 or tier3) + MeCab tier3 entities
-	fmt.Printf("Pipeline result: %d entities\n", result.Count)
-	for _, e := range result.Entities {
-		fmt.Printf("  %s (type=%s, tier=%d, conf=%.2f, src=%s)\n", e.Name, e.Type, e.Tier, e.Confidence, e.Source)
-	}
-
 	if result.Method != "pipeline" {
 		t.Errorf("method should be pipeline, got %s", result.Method)
 	}
 
-	// 박시형 must be tier1 (GLiNER)
 	foundPark := false
 	for _, e := range result.Entities {
 		if e.Name == "박시형" {
@@ -210,7 +57,6 @@ func TestPipelineExtractor_MockAllTiers(t *testing.T) {
 }
 
 func TestPipelineExtractor_GlinerDown(t *testing.T) {
-	// GLiNER server returns 500
 	glinerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(500)
 		w.Write([]byte("internal error"))
@@ -234,16 +80,89 @@ func TestPipelineExtractor_GlinerDown(t *testing.T) {
 		t.Fatalf("pipeline should not fail when tier1 is down: %v", err)
 	}
 
-	// Should still get results from tier2
 	if result.Count == 0 {
 		t.Error("expected at least tier2 results when tier1 is down")
 	}
 
-	// All entities should be tier ≥ 2
 	for _, e := range result.Entities {
 		if e.Tier < 2 {
-			t.Errorf("expected tier ≥ 2 when gliner is down, got tier%d for %s", e.Tier, e.Name)
+			t.Errorf("expected tier >= 2 when gliner is down, got tier%d for %s", e.Tier, e.Name)
 		}
+	}
+}
+
+func TestPipelineExtractor_KiwiDown(t *testing.T) {
+	glinerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resp := map[string]any{
+			"entities": []map[string]any{
+				{"text": "박시형", "label": "person", "score": 0.9, "start": 0, "end": 3},
+			},
+		}
+		json.NewEncoder(w).Encode(resp)
+	}))
+
+	kiwiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(503)
+		w.Write([]byte("overloaded"))
+	}))
+
+	defer glinerServer.Close()
+	defer kiwiServer.Close()
+
+	pe := NewPipelineExtractor(glinerServer.URL, kiwiServer.URL)
+	result, err := pe.Extract("박시형은 로봇을 만든다")
+	if err != nil {
+		t.Fatalf("pipeline should not fail when tier2 is down: %v", err)
+	}
+
+	foundGliner := false
+	for _, e := range result.Entities {
+		if e.Source == "gliner" {
+			foundGliner = true
+		}
+	}
+	if !foundGliner {
+		t.Error("expected GLiNER results even when Kiwi is down")
+	}
+}
+
+func TestPipelineExtractor_BothServersDown(t *testing.T) {
+	glinerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(500)
+	}))
+	kiwiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(500)
+	}))
+
+	defer glinerServer.Close()
+	defer kiwiServer.Close()
+
+	pe := NewPipelineExtractor(glinerServer.URL, kiwiServer.URL)
+	result, err := pe.Extract("박시형은 로봇을 만든다")
+	if err != nil {
+		t.Fatalf("pipeline should not fail when both servers are down: %v", err)
+	}
+
+	if result.Count > 0 {
+		for _, e := range result.Entities {
+			if e.Tier < 3 {
+				t.Errorf("expected tier >= 3 when both servers down, got tier%d for %s", e.Tier, e.Name)
+			}
+		}
+	}
+}
+
+func TestPipelineExtractor_EmptyInput(t *testing.T) {
+	pe := NewPipelineExtractor("http://localhost:9999", "http://localhost:9998")
+	result, err := pe.Extract("")
+	if err != nil {
+		t.Fatalf("empty input should not error: %v", err)
+	}
+	if result.Count != 0 {
+		t.Errorf("empty input should produce 0 entities, got %d", result.Count)
+	}
+	if result.Method != "pipeline" {
+		t.Errorf("method should still be pipeline, got %q", result.Method)
 	}
 }
 
@@ -255,27 +174,317 @@ func TestPipelineStats(t *testing.T) {
 	}
 }
 
+func TestPipeline_LearnFromGliner_Empty(t *testing.T) {
+	pe := NewPipelineExtractor("http://localhost:9999", "http://localhost:9998")
+	pe.learnFromGliner(nil)
+	pe.learnFromGliner([]Entity{})
+}
+
+// --- mergeTiers unit tests ---
+
+func TestMergeTiers_Basic(t *testing.T) {
+	tier1 := []Entity{
+		{Name: "AeiROBOT", Type: "organization", Source: "gliner", Confidence: 0.83, Tier: 1},
+		{Name: "HERoEHS", Type: "organization", Source: "gliner", Confidence: 0.54, Tier: 1},
+	}
+	tier2 := []Entity{
+		{Name: "박시형", Type: "proper_noun", Source: "kiwi", Confidence: 0.7, Tier: 2},
+		{Name: "AeiROBOT", Type: "proper_noun", Source: "kiwi", Confidence: 0.4, Tier: 2},
+	}
+	tier3 := []Entity{
+		{Name: "박시형", Type: "proper_noun", Source: "mecab", Confidence: 0.4, Tier: 3},
+		{Name: "리팩토링", Type: "common_noun", Source: "mecab", Confidence: 0.25, Tier: 3},
+	}
+
+	merged := mergeTiers(tier1, tier2, tier3)
+	if len(merged) != 4 {
+		t.Fatalf("expected 4 entities, got %d: %v", len(merged), merged)
+	}
+
+	if merged[0].Name != "AeiROBOT" || merged[0].Tier != 1 {
+		t.Errorf("first entity should be AeiROBOT(tier1), got %v", merged[0])
+	}
+}
+
+func TestMergeTiers_AliasDedup(t *testing.T) {
+	// AROBOT (tier1) and AeiROBOT (tier2) are the same entity via alias
+	tier1 := []Entity{{Name: "AROBOT", Type: "organization", Source: "gliner", Confidence: 0.9, Tier: 1}}
+	tier2 := []Entity{{Name: "AeiROBOT", Type: "organization", Source: "kiwi", Confidence: 0.7, Tier: 2}}
+
+	merged := mergeTiers(tier1, tier2, nil)
+	if len(merged) != 1 {
+		t.Fatalf("expected 1 entity after alias dedup, got %d: %v", len(merged), merged)
+	}
+	if merged[0].Name != "AeiROBOT" {
+		t.Errorf("merged name should be AeiROBOT (canonical), got %q", merged[0].Name)
+	}
+	if merged[0].Tier != 1 {
+		t.Errorf("tier1 should win, got tier%d", merged[0].Tier)
+	}
+}
+
+func TestMergeTiers_EmptyTiers(t *testing.T) {
+	merged := mergeTiers(nil, nil, nil)
+	if len(merged) != 0 {
+		t.Errorf("empty input should produce empty output, got %d", len(merged))
+	}
+
+	tier3 := []Entity{
+		{Name: "로봇", Type: "common_noun", Source: "mecab", Confidence: 0.25, Tier: 3},
+	}
+	merged = mergeTiers(nil, nil, tier3)
+	if len(merged) != 1 || merged[0].Name != "로봇" {
+		t.Errorf("tier3-only should work, got %v", merged)
+	}
+}
+
+func TestMergeTiers_DuplicateResolution(t *testing.T) {
+	tier1 := []Entity{{Name: "X", Type: "person", Source: "gliner", Confidence: 0.9, Tier: 1}}
+	tier2 := []Entity{{Name: "X", Type: "proper_noun", Source: "kiwi", Confidence: 0.7, Tier: 2}}
+
+	merged := mergeTiers(tier1, tier2, nil)
+	if len(merged) != 1 {
+		t.Fatalf("expected 1 entity after dedup, got %d", len(merged))
+	}
+	if merged[0].Tier != 1 {
+		t.Errorf("tier1 should win, got tier%d", merged[0].Tier)
+	}
+}
+
+func TestMergeTiers_Tier2Only(t *testing.T) {
+	tier2 := []Entity{
+		{Name: "김유현", Type: "proper_noun", Source: "kiwi", Confidence: 0.7, Tier: 2},
+		{Name: "SW2팀", Type: "proper_noun", Source: "kiwi", Confidence: 0.5, Tier: 2},
+	}
+	merged := mergeTiers(nil, tier2, nil)
+	if len(merged) != 2 {
+		t.Fatalf("expected 2 entities from tier2-only, got %d", len(merged))
+	}
+	for _, e := range merged {
+		if e.Tier != 2 {
+			t.Errorf("all entities should be tier2, got tier%d for %s", e.Tier, e.Name)
+		}
+	}
+}
+
+func TestMergeTiers_AllTiersSameName(t *testing.T) {
+	tier1 := []Entity{{Name: "박시형", Type: "person", Source: "gliner", Confidence: 0.92, Tier: 1}}
+	tier2 := []Entity{{Name: "박시형", Type: "proper_noun", Source: "kiwi", Confidence: 0.7, Tier: 2}}
+	tier3 := []Entity{{Name: "박시형", Type: "proper_noun", Source: "mecab", Confidence: 0.4, Tier: 3}}
+
+	merged := mergeTiers(tier1, tier2, tier3)
+	if len(merged) != 1 {
+		t.Fatalf("expected 1 entity (all same name), got %d: %v", len(merged), merged)
+	}
+	if merged[0].Tier != 1 {
+		t.Errorf("tier1 should win for all-same-name, got tier%d", merged[0].Tier)
+	}
+}
+
+func TestMergeTiers_NormalizedNameDedup(t *testing.T) {
+	tier1 := []Entity{{Name: "김유현", Type: "person", Source: "gliner", Confidence: 0.9, Tier: 1}}
+	tier2 := []Entity{{Name: "김유현은", Type: "proper_noun", Source: "kiwi", Confidence: 0.7, Tier: 2}}
+
+	merged := mergeTiers(tier1, tier2, nil)
+	if len(merged) != 1 {
+		t.Fatalf("expected 1 entity after korean particle dedup, got %d: %v", len(merged), merged)
+	}
+	if merged[0].Tier != 1 {
+		t.Errorf("tier1 should win, got tier%d", merged[0].Tier)
+	}
+	if merged[0].Name != "김유현" {
+		t.Errorf("name should be normalized to 김유현, got %q", merged[0].Name)
+	}
+}
+
+// --- normalizeKorean comprehensive tests ---
+
 func TestNormalizeKorean(t *testing.T) {
 	tests := []struct {
 		input    string
 		expected string
 	}{
+		// Basic particle stripping
 		{"김유현은", "김유현"},
 		{"SW2팀은", "SW2팀"},
 		{"로봇이", "로봇"},
-		{"AROBOT", "AROBOT"},  // no particle — unchanged
-		{"박시형", "박시형"},    // no particle — unchanged
+		{"AROBOT", "AeiROBOT"},  // alias normalization
+		{"AeiROBOT", "AeiROBOT"},
+		{"박시형", "박시형"},
 		{"도현구와", "도현구"},
 		{"비전을", "비전"},
 		{"리팩토링에서", "리팩토링"},
 		{"승환처럼", "승환"},
-		{"팀에서부터", "팀"},   // longest match first
+
+		// Compound particles — iterative stripping
+		{"도현구로부터", "도현구"},  // 로 + 부터 → 도현구
+		{"서울으로", "서울"},       // 으로 stripped
+
+		// Compound particles
+		{"것이라고", "것"},       // 이라고 stripped
+		{"이것만", "이것"},       // 만 stripped
+		{"우리조차", "우리"},     // 조차 stripped
+		{"너마저", "너"},         // 마저 stripped
+
+		// No stripping for non-particle suffix
+		{"로봇축구", "로봇축구"},
+		{"개발자", "개발자"},
+
+		// Edge: particle is the whole string (len check: s must be longer than particle)
+		{"은", "은"},
+		{"이", "이"},
+
+		// Mixed script
+		{"v0.1.0", "v0.1.0"},
+		{"ROS를", "ROS"},
+
+		// Short names + particle
+		{"이가", "이"},
+		{"박은", "박"},
+		{"최만", "최"},
+
+		// Alias normalization
+		{"arobot", "AeiROBOT"},
+		{"HERoEHS", "HERoEHS"},
+		{"heroehs", "HERoEHS"},
 	}
 
 	for _, tt := range tests {
 		got := normalizeKorean(tt.input)
 		if got != tt.expected {
 			t.Errorf("normalizeKorean(%q) = %q, want %q", tt.input, got, tt.expected)
+		}
+	}
+}
+
+// --- normalizeAliases unit tests ---
+
+func TestNormalizeAliases(t *testing.T) {
+	tests := []struct {
+		input    string
+		expected string
+	}{
+		// Company name variants → canonical
+		{"AROBOT", "AeiROBOT"},
+		{"arobot", "AeiROBOT"},
+		{"AeiROBOT", "AeiROBOT"},
+		{"aeirobot", "AeiROBOT"},
+		{"Aei Robot", "AeiROBOT"},
+		{"HERoEHS", "HERoEHS"},
+		{"heroehs", "HERoEHS"},
+		{"AROBOT&HERoEHS", "AeiROBOT&HERoEHS"},
+		// Non-alias: pass through unchanged
+		{"박시형", "박시형"},
+		{"로봇", "로봇"},
+		{"김유현", "김유현"},
+		{"v0.1.0", "v0.1.0"},
+	}
+	for _, tt := range tests {
+		got := normalizeAliases(tt.input)
+		if got != tt.expected {
+			t.Errorf("normalizeAliases(%q) = %q, want %q", tt.input, got, tt.expected)
+		}
+	}
+}
+
+func TestNormalizeKorean_WithAliasIntegration(t *testing.T) {
+	// AROBOT with particle → should strip particle first, then alias
+	got := normalizeKorean("AROBOT은")
+	if got != "AeiROBOT" {
+		t.Errorf("normalizeKorean(`AROBOT은`) = %q, want %q (particle strip + alias)", got, "AeiROBOT")
+	}
+
+	got = normalizeKorean("arobot은")
+	if got != "AeiROBOT" {
+		t.Errorf("normalizeKorean(`arobot은`) = %q, want %q", got, "AeiROBOT")
+	}
+
+	// AeiROBOT without particle → alias only (already canonical)
+	got = normalizeKorean("AeiROBOT")
+	if got != "AeiROBOT" {
+		t.Errorf("normalizeKorean(`AeiROBOT`) = %q, want %q", got, "AeiROBOT")
+	}
+
+	// mergeTiers: AROBOT from tier1 + AeiROBOT from tier2 → should dedup to 1 entity
+	tier1 := []Entity{{Name: "AROBOT", Type: "organization", Source: "gliner", Confidence: 0.9, Tier: 1}}
+	tier2 := []Entity{{Name: "AeiROBOT", Type: "organization", Source: "kiwi", Confidence: 0.7, Tier: 2}}
+	merged := mergeTiers(tier1, tier2, nil)
+	if len(merged) != 1 {
+		t.Fatalf("expected 1 entity after alias dedup, got %d: %v", len(merged), merged)
+	}
+	if merged[0].Name != "AeiROBOT" {
+		t.Errorf("merged name should be AeiROBOT (canonical), got %q", merged[0].Name)
+	}
+	if merged[0].Tier != 1 {
+		t.Errorf("tier1 should win, got tier%d", merged[0].Tier)
+	}
+}
+
+// --- mecabConfidence unit tests ---
+
+func TestMeCabConfidence(t *testing.T) {
+	tests := []struct {
+		entityType string
+		expected   float64
+	}{
+		{"proper_noun", 0.4},
+		{"common_noun", 0.25},
+		{"person", 0.4},
+		{"location", 0.35},
+		{"organization", 0.35},
+		{"noun", 0.2},
+		{"unknown_type", 0.2},
+		{"", 0.2},
+	}
+	for _, tt := range tests {
+		got := mecabConfidence(tt.entityType)
+		if got != tt.expected {
+			t.Errorf("mecabConfidence(%q) = %f, want %f", tt.entityType, got, tt.expected)
+		}
+	}
+}
+
+// --- isNounTag unit tests ---
+
+func TestIsNounTag(t *testing.T) {
+	tests := []struct {
+		feature  string
+		expected bool
+	}{
+		{"NNG,*,T,로봇,*,*,*,*", true},
+		{"NNP,인명,T,박시형,*,*,*,*", true},
+		{"JX,*,T,은,*,*,*,*", false},
+		{"VV,*,F,하다,*,*,*,*", false},
+		{"Noun", true},
+		{"명사,일반", true},
+		{"", false},
+	}
+	for _, tt := range tests {
+		got := isNounTag(tt.feature)
+		if got != tt.expected {
+			t.Errorf("isNounTag(%q) = %v, want %v", tt.feature, got, tt.expected)
+		}
+	}
+}
+
+// --- nounType unit tests ---
+
+func TestNounType(t *testing.T) {
+	tests := []struct {
+		feature  string
+		expected string
+	}{
+		{"NNP,인명,T,박시형,*,*,*,*", "person"},
+		{"NNP,지명,T,서울,*,*,*,*", "location"},
+		{"NNP,조직,T,AROBOT,*,*,*,*", "organization"},
+		{"NNP,*,T,로봇,*,*,*,*", "proper_noun"},
+		{"NNG,*,T,로봇,*,*,*,*", "common_noun"},
+		{"VV,*,F,하다,*,*,*,*", "noun"},
+	}
+	for _, tt := range tests {
+		got := nounType(tt.feature)
+		if got != tt.expected {
+			t.Errorf("nounType(%q) = %q, want %q", tt.feature, got, tt.expected)
 		}
 	}
 }

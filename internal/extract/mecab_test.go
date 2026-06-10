@@ -262,3 +262,67 @@ EOS
 		}
 	}
 }
+
+// 16. TestMeCabExtractor_ConfidenceField — MeCab 추출 결과의 Confidence=0, Tier=3 확인
+func TestMeCabExtractor_ConfidenceField(t *testing.T) {
+	e := NewMecabExtractor()
+
+	// Simulate MeCab output
+	output := `박시형	NNP,인명,T,박시형,*,*,*,*
+로봇	NNG,*,T,로봇,*,*,*,*
+EOS
+`
+	entities := e.parseMeCabOutput(output)
+	if len(entities) == 0 {
+		t.Fatal("expected entities from MeCab output")
+	}
+
+	for _, ent := range entities {
+		// parseMeCabOutput sets Confidence=0 and Tier=3
+		if ent.Confidence != 0 {
+			t.Errorf("expected Confidence=0 for MeCab entity %q, got %f", ent.Name, ent.Confidence)
+		}
+		if ent.Tier != 3 {
+			t.Errorf("expected Tier=3 for MeCab entity %q, got %d", ent.Name, ent.Tier)
+		}
+		if ent.Source != "mecab" {
+			t.Errorf("expected Source=mecab for MeCab entity %q, got %s", ent.Name, ent.Source)
+		}
+	}
+}
+
+// 17. TestMeCabExtractor_HeuristicConfidence — 폴백 시 Confidence=0.15, Tier=4, Source=heuristic
+func TestMeCabExtractor_HeuristicConfidence(t *testing.T) {
+	// Use nonexistent mecabPath to force heuristic fallback
+	e := NewMecabExtractorWithPath("/nonexistent/path/to/mecab")
+
+	result, err := e.Extract("박시형은 로봇축구 선수다")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// When MeCab subprocess fails, heuristic fallback entities should have:
+	// Confidence=0.15, Tier=4, Source=heuristic
+	for _, ent := range result.Entities {
+		if ent.Source == "heuristic" {
+			if ent.Confidence != 0.15 {
+				t.Errorf("heuristic entity %q: expected Confidence=0.15, got %f", ent.Name, ent.Confidence)
+			}
+			if ent.Tier != 4 {
+				t.Errorf("heuristic entity %q: expected Tier=4, got %d", ent.Name, ent.Tier)
+			}
+		}
+	}
+
+	// Verify at least one heuristic entity exists
+	foundHeuristic := false
+	for _, ent := range result.Entities {
+		if ent.Source == "heuristic" && ent.Tier == 4 && ent.Confidence == 0.15 {
+			foundHeuristic = true
+			break
+		}
+	}
+	if !foundHeuristic {
+		t.Errorf("expected at least one heuristic entity with Confidence=0.15, Tier=4; got: %v", result.Entities)
+	}
+}

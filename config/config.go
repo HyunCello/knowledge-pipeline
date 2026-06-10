@@ -1,0 +1,93 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config holds all application configuration.
+type Config struct {
+	DBPath       string       `yaml:"db_path"`
+	Embedding    EmbeddingCfg `yaml:"embedding"`
+	Server       ServerCfg    `yaml:"server"`
+}
+
+// EmbeddingCfg configures the embedding API endpoint.
+type EmbeddingCfg struct {
+	APIBase   string `yaml:"api_base"`
+	Model     string `yaml:"model"`
+	APIKey    string `yaml:"api_key"`
+	Dimension int    `yaml:"dimension"`
+}
+
+// ServerCfg configures the server mode.
+type ServerCfg struct {
+	Addr string `yaml:"addr"`
+}
+
+// Default workspace paths
+const (
+	DefaultDBRelPath = "~/.hermes/plugins/hyuncello_kg/workspace/duckdb_kg.duckdb"
+	DefaultEmbedAPI  = "http://localhost:11434/v1"
+	DefaultEmbedModel = "bge-m3"
+	DefaultDimension  = 1024
+)
+
+// Load reads configuration from YAML file and environment variables.
+// Env vars take precedence: HYKG_DB_PATH, HYKG_EMBED_API_BASE, HYKG_EMBED_MODEL, HYKG_EMBED_API_KEY.
+func Load(path string) (*Config, error) {
+	cfg := &Config{
+		DBPath: expandHome(DefaultDBRelPath),
+		Embedding: EmbeddingCfg{
+			APIBase:   DefaultEmbedAPI,
+			Model:     DefaultEmbedModel,
+			Dimension: DefaultDimension,
+		},
+	}
+
+	// Try YAML file
+	if path != "" {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			if err := yaml.Unmarshal(data, cfg); err != nil {
+				return nil, fmt.Errorf("parse config YAML: %w", err)
+			}
+		}
+	}
+
+	// Try auto-discover config
+	if path == "" {
+		autoPath := expandHome("~/.hermes/plugins/hyuncello_kg/workspace/config.yaml")
+		if data, err := os.ReadFile(autoPath); err == nil {
+			yaml.Unmarshal(data, cfg)
+		}
+	}
+
+	// Environment variables override
+	if v := os.Getenv("HYKG_DB_PATH"); v != "" {
+		cfg.DBPath = expandHome(v)
+	}
+	if v := os.Getenv("HYKG_EMBED_API_BASE"); v != "" {
+		cfg.Embedding.APIBase = v
+	}
+	if v := os.Getenv("HYKG_EMBED_MODEL"); v != "" {
+		cfg.Embedding.Model = v
+	}
+	if v := os.Getenv("HYKG_EMBED_API_KEY"); v != "" {
+		cfg.Embedding.APIKey = v
+	}
+
+	return cfg, nil
+}
+
+// expandHome expands ~ to the home directory.
+func expandHome(path string) string {
+	if len(path) > 0 && path[0] == '~' {
+		home, _ := os.UserHomeDir()
+		return filepath.Join(home, path[1:])
+	}
+	return path
+}

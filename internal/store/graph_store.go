@@ -1,0 +1,30 @@
+package store
+
+import "github.com/hyuncello/kg/internal/model"
+
+// GraphStore defines the interface for knowledge graph CRUD and traversal.
+type GraphStore interface {
+	// Single read
+	GetNode(id string) (*model.Node, error)
+
+	// Single write — returns (created, error). created=true if new row inserted.
+	UpsertNode(n *model.Node) (bool, error)
+	UpsertEdge(e *model.Edge) (bool, error)
+
+	// Insert (fails on duplicate)
+	InsertNode(n *model.Node) error
+	InsertEdge(e *model.Edge) error
+
+	// Bulk write — returns inserted count
+	BulkInsertNodes(nodes []model.Node) (int, error)
+	BulkInsertEdges(edges []model.Edge) (int, error)
+
+	// Graph traversal
+	Search1Hop(nodeID string, relation string, limit int) ([]model.HopResult, error)
+
+	// Statistics
+	Stats() (*model.GraphStats, error)
+
+	// Lifecycle
+	Close() error
+}

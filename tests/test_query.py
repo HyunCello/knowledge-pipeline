@@ -8,7 +8,7 @@ from unittest.mock import patch, MagicMock, AsyncMock
 
 # ── SearchResult 헬퍼 ──
 def _make_result(doc_id: str, score: float, source: str, content: str = "") -> "SearchResult":
-    from hyuncello_kg.query.types import SearchResult
+    from hyuncello_kg.core.query.types import SearchResult
 
     return SearchResult(doc_id=doc_id, content=content, score=score, source=source)
 
@@ -18,7 +18,7 @@ class TestRRFMerge:
 
     def test_rrf_merge_single_list(self):
         """단일 리스트 → RRF 점수 = 1/(k+rank)"""
-        from hyuncello_kg.query.rrf import rrf_merge
+        from hyuncello_kg.core.query.rrf import rrf_merge
 
         results = [
             _make_result("a", 1.0, "vector"),
@@ -36,7 +36,7 @@ class TestRRFMerge:
 
     def test_rrf_merge_two_lists(self):
         """두 리스트에서 동일 doc_id → RRF 점수 합산"""
-        from hyuncello_kg.query.rrf import rrf_merge
+        from hyuncello_kg.core.query.rrf import rrf_merge
 
         list1 = [
             _make_result("x", 1.0, "vector"),
@@ -56,7 +56,7 @@ class TestRRFMerge:
 
     def test_rrf_merge_three_lists(self):
         """세 리스트 (vector + kg + keyword) 병합"""
-        from hyuncello_kg.query.rrf import rrf_merge
+        from hyuncello_kg.core.query.rrf import rrf_merge
 
         vector = [_make_result("a", 1.0, "vector"), _make_result("b", 0.5, "vector")]
         kg = [_make_result("b", 1.0, "kg"), _make_result("c", 0.5, "kg")]
@@ -72,21 +72,21 @@ class TestRRFMerge:
 
     def test_rrf_merge_empty_lists(self):
         """빈 리스트들 → 빈 결과"""
-        from hyuncello_kg.query.rrf import rrf_merge
+        from hyuncello_kg.core.query.rrf import rrf_merge
 
         merged = rrf_merge([[], [], []], k=60)
         assert merged == []
 
     def test_rrf_merge_no_lists(self):
         """리스트 없음 → 빈 결과"""
-        from hyuncello_kg.query.rrf import rrf_merge
+        from hyuncello_kg.core.query.rrf import rrf_merge
 
         merged = rrf_merge([], k=60)
         assert merged == []
 
     def test_rrf_merge_custom_k(self):
         """k parameter affects score scale"""
-        from hyuncello_kg.query.rrf import rrf_merge
+        from hyuncello_kg.core.query.rrf import rrf_merge
 
         # Use two lists with overlapping doc_id to see score difference
         def _make_lists():
@@ -102,7 +102,7 @@ class TestRRFMerge:
 
     def test_rrf_merge_preserves_content(self):
         """RRF 병합 후 SearchResult 내용 보존"""
-        from hyuncello_kg.query.rrf import rrf_merge
+        from hyuncello_kg.core.query.rrf import rrf_merge
 
         results = [_make_result("a", 0.9, "vector", "some content here")]
         merged = rrf_merge([results], k=60)
@@ -112,7 +112,7 @@ class TestRRFMerge:
 
     def test_rrf_dedup_same_doc_id_across_sources(self):
         """동일 doc_id가 여러 소스에 있으면 점수 합산 (중복 제거)"""
-        from hyuncello_kg.query.rrf import rrf_merge
+        from hyuncello_kg.core.query.rrf import rrf_merge
 
         list1 = [_make_result("shared", 1.0, "vector")]
         list2 = [_make_result("shared", 1.0, "kg")]
@@ -124,7 +124,7 @@ class TestRRFMerge:
 
     def test_rrf_no_inplace_mutation(self):
         """rrf_merge는 원본 SearchResult.score를 변경하지 않아야 함"""
-        from hyuncello_kg.query.rrf import rrf_merge
+        from hyuncello_kg.core.query.rrf import rrf_merge
 
         result_a = _make_result("a", 0.9, "vector", "original")
         original_score = result_a.score
@@ -141,7 +141,7 @@ class TestGraphSearch:
 
     def test_graph_search_basic(self, sample_graph, tmp_path, mock_config):
         """Basic graph_search with sample graph"""
-        from hyuncello_kg.query.graph_search import graph_search, _graph_cache
+        from hyuncello_kg.core.query.graph_search import graph_search, _graph_cache
         import networkx as nx
 
         # Save sample graph with the exact name graph_search looks for
@@ -154,7 +154,7 @@ class TestGraphSearch:
         # Clear cache so it picks up new graph
         _graph_cache.clear()
 
-        with patch("hyuncello_kg.query.graph_search.get_config", return_value=mock_config):
+        with patch("hyuncello_kg.core.query.graph_search.get_config", return_value=mock_config):
             results = graph_search(["김유현"], max_hops=1, top_k=5)
 
         assert isinstance(results, list)
@@ -164,7 +164,7 @@ class TestGraphSearch:
 
     def test_graph_search_no_match(self, tmp_path, mock_config):
         """No matching entity returns empty result"""
-        from hyuncello_kg.query.graph_search import graph_search, _graph_cache
+        from hyuncello_kg.core.query.graph_search import graph_search, _graph_cache
         import networkx as nx
 
         # Empty graph
@@ -177,7 +177,7 @@ class TestGraphSearch:
 
         _graph_cache.clear()
 
-        with patch("hyuncello_kg.query.graph_search.get_config", return_value=mock_config):
+        with patch("hyuncello_kg.core.query.graph_search.get_config", return_value=mock_config):
             results = graph_search(["NONEXISTENT_XYZ"], max_hops=1, top_k=5)
 
         assert results == []
@@ -188,18 +188,18 @@ class TestKeywordSearch:
 
     def test_keyword_search_no_index(self, tmp_path, mock_config):
         """FTS5 인덱스 없음 → 빈 결과"""
-        from hyuncello_kg.query.keyword_search import keyword_search
+        from hyuncello_kg.core.query.keyword_search import keyword_search
 
         mock_config.paths.lightrag_workspace = str(tmp_path)
 
-        with patch("hyuncello_kg.query.keyword_search.get_config", return_value=mock_config):
+        with patch("hyuncello_kg.core.query.keyword_search.get_config", return_value=mock_config):
             results = keyword_search("테스트 쿼리", top_k=5)
 
         assert results == []
 
     def test_build_fts5_index(self, tmp_path, mock_config):
         """FTS5 인덱스 구축 (mock chunks data)"""
-        from hyuncello_kg.query.keyword_search import build_fts5_index
+        from hyuncello_kg.core.query.keyword_search import build_fts5_index
         import json
 
         # vdb_chunks.json 생성
@@ -214,7 +214,7 @@ class TestKeywordSearch:
 
         mock_config.paths.lightrag_workspace = str(tmp_path)
 
-        with patch("hyuncello_kg.query.keyword_search.get_config", return_value=mock_config):
+        with patch("hyuncello_kg.core.query.keyword_search.get_config", return_value=mock_config):
             count = build_fts5_index()
 
         assert count == 3
@@ -222,7 +222,7 @@ class TestKeywordSearch:
 
     def test_keyword_search_with_index(self, tmp_path, mock_config):
         """FTS5 인덱스에서 키워드 검색"""
-        from hyuncello_kg.query.keyword_search import build_fts5_index, keyword_search
+        from hyuncello_kg.core.query.keyword_search import build_fts5_index, keyword_search
         import json
 
         # vdb_chunks.json 생성
@@ -237,7 +237,7 @@ class TestKeywordSearch:
 
         mock_config.paths.lightrag_workspace = str(tmp_path)
 
-        with patch("hyuncello_kg.query.keyword_search.get_config", return_value=mock_config):
+        with patch("hyuncello_kg.core.query.keyword_search.get_config", return_value=mock_config):
             build_fts5_index()
             results = keyword_search("로봇축구", top_k=5)
 
@@ -253,7 +253,7 @@ class TestVectorSearch:
     @pytest.mark.asyncio
     async def test_vector_search_mock(self, tmp_path, mock_config):
         """mock API 응답으로 vector_search 동작 검증"""
-        from hyuncello_kg.query.vector_search import vector_search, _embedding_cache
+        from hyuncello_kg.core.query.vector_search import vector_search, _embedding_cache
         import json
         import base64
 
@@ -286,8 +286,8 @@ class TestVectorSearch:
             "data": [{"index": 0, "embedding": query_emb.tolist()}]
         }
 
-        with patch("hyuncello_kg.query.vector_search.get_config", return_value=mock_config):
-            with patch("hyuncello_kg.query.vector_search.load_llm_credentials", return_value=("sk-test", "https://test/v1")):
+        with patch("hyuncello_kg.core.query.vector_search.get_config", return_value=mock_config):
+            with patch("hyuncello_kg.core.query.vector_search.load_llm_credentials", return_value=("sk-test", "https://test/v1")):
                 with patch("httpx.AsyncClient") as mock_client_cls:
                     # AsyncClient is used as async context manager
                     mock_client = MagicMock()

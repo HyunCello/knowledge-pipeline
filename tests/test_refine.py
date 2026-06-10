@@ -8,11 +8,11 @@ from unittest.mock import patch
 
 
 class TestGraphLoader:
-    """hyuncello_kg.refine.loader 모듈 테스트"""
+    """hyuncello_kg.core.refine.loader 모듈 테스트"""
 
     def test_load_graph_from_path(self, sample_graphml):
         """지정된 경로에서 GraphML 로드"""
-        from hyuncello_kg.refine.loader import load_graph
+        from hyuncello_kg.core.refine.loader import load_graph
 
         G = load_graph(str(sample_graphml))
         assert G.number_of_nodes() > 0
@@ -20,14 +20,14 @@ class TestGraphLoader:
 
     def test_load_graph_file_not_found(self, tmp_path):
         """존재하지 않는 경로 → FileNotFoundError"""
-        from hyuncello_kg.refine.loader import load_graph
+        from hyuncello_kg.core.refine.loader import load_graph
 
         with pytest.raises(FileNotFoundError):
             load_graph(str(tmp_path / "nonexistent.graphml"))
 
     def test_save_graph(self, sample_graph, tmp_path):
         """GraphML 저장 후 재로드 → 동일 그래프"""
-        from hyuncello_kg.refine.loader import save_graph
+        from hyuncello_kg.core.refine.loader import save_graph
 
         out_path = tmp_path / "saved.graphml"
         save_graph(sample_graph, str(out_path))
@@ -39,7 +39,7 @@ class TestGraphLoader:
 
     def test_get_degree_map(self, sample_graph):
         """노드 ID → degree 매핑"""
-        from hyuncello_kg.refine.loader import get_degree_map
+        from hyuncello_kg.core.refine.loader import get_degree_map
 
         deg_map = get_degree_map(sample_graph)
         assert isinstance(deg_map, dict)
@@ -51,7 +51,7 @@ class TestGraphLoader:
 
     def test_filter_by_degree(self, sample_graph):
         """degree >= min_degree subgraph filter"""
-        from hyuncello_kg.refine.loader import filter_by_degree
+        from hyuncello_kg.core.refine.loader import filter_by_degree
 
         core = filter_by_degree(sample_graph, min_degree=3)
         assert isinstance(core, nx.Graph)
@@ -63,14 +63,14 @@ class TestGraphLoader:
 
     def test_filter_by_degree_high_threshold(self, sample_graph):
         """min_degree가 너무 높으면 빈 그래프"""
-        from hyuncello_kg.refine.loader import filter_by_degree
+        from hyuncello_kg.core.refine.loader import filter_by_degree
 
         core = filter_by_degree(sample_graph, min_degree=100)
         assert core.number_of_nodes() == 0
 
     def test_get_node(self, sample_graph):
         """이름으로 노드 속성 조회"""
-        from hyuncello_kg.refine.loader import get_node
+        from hyuncello_kg.core.refine.loader import get_node
 
         node_data = get_node(sample_graph, "김유현")
         assert node_data is not None
@@ -78,13 +78,13 @@ class TestGraphLoader:
 
     def test_get_node_not_found(self, sample_graph):
         """존재하지 않는 노드 → None"""
-        from hyuncello_kg.refine.loader import get_node
+        from hyuncello_kg.core.refine.loader import get_node
 
         assert get_node(sample_graph, "NONEXISTENT_ENTITY") is None
 
     def test_get_neighbors(self, sample_graph):
         """N-hop 이웃 노드 조회"""
-        from hyuncello_kg.refine.loader import get_neighbors
+        from hyuncello_kg.core.refine.loader import get_neighbors
 
         neighbors = get_neighbors(sample_graph, "김유현", hops=1)
         assert isinstance(neighbors, set)
@@ -93,7 +93,7 @@ class TestGraphLoader:
 
     def test_get_neighbors_2_hops(self, sample_graph):
         """2-hop 이웃이 1-hop보다 많음"""
-        from hyuncello_kg.refine.loader import get_neighbors
+        from hyuncello_kg.core.refine.loader import get_neighbors
 
         hop1 = get_neighbors(sample_graph, "김유현", hops=1)
         hop2 = get_neighbors(sample_graph, "김유현", hops=2)
@@ -101,11 +101,11 @@ class TestGraphLoader:
 
 
 class TestCleaner:
-    """hyuncello_kg.refine.cleaner 모듈 테스트"""
+    """hyuncello_kg.core.refine.cleaner 모듈 테스트"""
 
     def test_detect_noise_filename(self):
         """파일명 노이즈 감지"""
-        from hyuncello_kg.refine.cleaner import detect_noise
+        from hyuncello_kg.core.refine.cleaner import detect_noise
 
         assert detect_noise("config.yaml") == "filename"
         assert detect_noise("main.py") == "filename"
@@ -113,7 +113,7 @@ class TestCleaner:
 
     def test_detect_noise_status_value(self):
         """상태값 노이즈 감지"""
-        from hyuncello_kg.refine.cleaner import detect_noise
+        from hyuncello_kg.core.refine.cleaner import detect_noise
 
         assert detect_noise("true") == "status_value"
         assert detect_noise("false") == "status_value"
@@ -121,20 +121,20 @@ class TestCleaner:
 
     def test_detect_noise_pure_number(self):
         """순수 숫자 노이즈 감지"""
-        from hyuncello_kg.refine.cleaner import detect_noise
+        from hyuncello_kg.core.refine.cleaner import detect_noise
 
         assert detect_noise("42") == "pure_number"
         assert detect_noise("3.14") == "pure_number"
 
     def test_detect_noise_short_hex(self):
         """short hex 노이즈 감지"""
-        from hyuncello_kg.refine.cleaner import detect_noise
+        from hyuncello_kg.core.refine.cleaner import detect_noise
 
         assert detect_noise("0x1a2b") == "short_hex"
 
     def test_detect_noise_clean(self):
         """정상 엔티티명 → None"""
-        from hyuncello_kg.refine.cleaner import detect_noise
+        from hyuncello_kg.core.refine.cleaner import detect_noise
 
         assert detect_noise("김유현") is None
         assert detect_noise("AROBOT") is None
@@ -142,7 +142,7 @@ class TestCleaner:
 
     def test_detect_noise_empty(self):
         """빈 문자열 / 짧은 이름 → empty"""
-        from hyuncello_kg.refine.cleaner import detect_noise
+        from hyuncello_kg.core.refine.cleaner import detect_noise
 
         assert detect_noise("") == "empty"
         assert detect_noise(" ") == "empty"
@@ -150,7 +150,7 @@ class TestCleaner:
 
     def test_clean_graph_removes_noise(self, sample_graph):
         """clean_graph: 노이즈 노드 제거"""
-        from hyuncello_kg.refine.cleaner import clean_graph
+        from hyuncello_kg.core.refine.cleaner import clean_graph
 
         G = sample_graph.copy()
         original_nodes = G.number_of_nodes()
@@ -161,7 +161,7 @@ class TestCleaner:
 
     def test_clean_graph_merges_case_insensitive_duplicates(self):
         """clean_graph: 소문자 기준 중복 병합"""
-        from hyuncello_kg.refine.cleaner import clean_graph
+        from hyuncello_kg.core.refine.cleaner import clean_graph
 
         G = nx.Graph()
         G.add_node("a", entity_id="SW2", entity_type="organization", description="SW2 팀")
@@ -176,7 +176,7 @@ class TestCleaner:
 
     def test_semantic_merge(self):
         """semantic_merge: merge variant entity names"""
-        from hyuncello_kg.refine.cleaner import semantic_merge
+        from hyuncello_kg.core.refine.cleaner import semantic_merge
 
         # Build a clean graph (no noise, no case-dupes) to test semantic merge alone
         G = nx.Graph()
@@ -194,7 +194,7 @@ class TestCleaner:
 
     def test_semantic_merge_custom_map(self):
         """semantic_merge: 커스텀 병합 맵"""
-        from hyuncello_kg.refine.cleaner import semantic_merge
+        from hyuncello_kg.core.refine.cleaner import semantic_merge
 
         G = nx.Graph()
         G.add_node("a", entity_id="TeamA", entity_type="organization")
@@ -207,7 +207,7 @@ class TestCleaner:
 
     def test_full_clean_pipeline(self, sample_graph):
         """full_clean: 전체 파이프라인 (1차 + 2차)"""
-        from hyuncello_kg.refine.cleaner import full_clean
+        from hyuncello_kg.core.refine.cleaner import full_clean
 
         G = sample_graph.copy()
         cleaned, stats = full_clean(G, verbose=False)
@@ -220,7 +220,7 @@ class TestCleaner:
 
     def test_full_clean_with_output(self, sample_graph, tmp_path):
         """full_clean + GraphML 저장"""
-        from hyuncello_kg.refine.cleaner import full_clean
+        from hyuncello_kg.core.refine.cleaner import full_clean
 
         G = sample_graph.copy()
         out_path = tmp_path / "cleaned.graphml"
@@ -230,11 +230,11 @@ class TestCleaner:
 
 
 class TestStats:
-    """hyuncello_kg.refine.stats 모듈 테스트"""
+    """hyuncello_kg.core.refine.stats 모듈 테스트"""
 
     def test_degree_distribution(self, sample_graph):
         """degree 분포 통계"""
-        from hyuncello_kg.refine.stats import degree_distribution
+        from hyuncello_kg.core.refine.stats import degree_distribution
 
         stats = degree_distribution(sample_graph)
 
@@ -247,7 +247,7 @@ class TestStats:
 
     def test_degree_distribution_cumulative(self, sample_graph):
         """degree 누적 통계"""
-        from hyuncello_kg.refine.stats import degree_distribution
+        from hyuncello_kg.core.refine.stats import degree_distribution
 
         stats = degree_distribution(sample_graph)
         cum = stats["cumulative"]
@@ -258,7 +258,7 @@ class TestStats:
 
     def test_degree_distribution_empty_graph(self):
         """빈 그래프 → 안전한 기본값"""
-        from hyuncello_kg.refine.stats import degree_distribution
+        from hyuncello_kg.core.refine.stats import degree_distribution
 
         G = nx.Graph()
         stats = degree_distribution(G)
@@ -270,7 +270,7 @@ class TestStats:
 
     def test_type_distribution(self, sample_graph):
         """entity_type별 통계"""
-        from hyuncello_kg.refine.stats import type_distribution
+        from hyuncello_kg.core.refine.stats import type_distribution
 
         stats = type_distribution(sample_graph)
 
@@ -283,7 +283,7 @@ class TestStats:
 
     def test_type_distribution_top5_sorted(self, sample_graph):
         """top_5가 degree 내림차순 정렬"""
-        from hyuncello_kg.refine.stats import type_distribution
+        from hyuncello_kg.core.refine.stats import type_distribution
 
         stats = type_distribution(sample_graph)
         for etype, info in stats.items():

@@ -1,11 +1,11 @@
 """
-hyuncello_kg.refine.annotator 모듈 테스트
+hyuncello_kg.core.refine.annotator 모듈 테스트
 — origin 추론, confidence 계산, annotate_graph, filter_by_confidence/origin
 """
 import json
 import pytest
 import networkx as nx
-from hyuncello_kg.refine.annotator import (
+from hyuncello_kg.core.refine.annotator import (
     infer_origin_from_source_id,
     infer_origin_from_entity_id,
     extract_source_count,

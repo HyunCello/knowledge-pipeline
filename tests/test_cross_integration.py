@@ -10,13 +10,13 @@
 import json
 import pytest
 import networkx as nx
-from hyuncello_kg.refine.annotator import (
+from hyuncello_kg.core.refine.annotator import (
     annotate_graph,
     filter_by_confidence,
     filter_by_origin,
     infer_origin_from_source_id,
 )
-from hyuncello_kg.refine.cleaner import clean_graph, full_clean
+from hyuncello_kg.core.refine.cleaner import clean_graph, full_clean
 
 
 # ── helpers ──

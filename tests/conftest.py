@@ -105,7 +105,7 @@ def mock_env(monkeypatch, tmp_path):
 @pytest.fixture
 def mock_config(tmp_path, mock_env):
     """테스트용 Config 객체 (임시 디렉토리 기반)"""
-    from hyuncello_kg.common.config import Config, Paths, Models, QueryConfig
+    from hyuncello_kg.core.common.config import Config, Paths, Models, QueryConfig
 
     vault = tmp_path / "vault"
     vault.mkdir()

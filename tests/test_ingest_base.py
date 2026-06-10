@@ -7,7 +7,7 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock
 
-from hyuncello_kg.ingest.base import SourceRecord, IngestResult, BaseCollector
+from hyuncello_kg.core.ingest.base import SourceRecord, IngestResult, BaseCollector
 
 
 # ── SourceRecord 테스트 ──

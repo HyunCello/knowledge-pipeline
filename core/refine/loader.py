@@ -13,7 +13,7 @@ def load_graph(graphml_path: str | Path | None = None) -> nx.Graph:
     기본: knowledge-pipeline/workspace/graph_chunk_entity_relation_clean.graphml
     """
     if graphml_path is None:
-        workspace = os.path.expanduser("~/.hermes/knowledge-pipeline/workspace")
+        workspace = os.path.expanduser("~/.hermes/plugins/hyuncello_kg/workspace")
         graphml_path = os.path.join(workspace, "graph_chunk_entity_relation_clean.graphml")
 
     graphml_path = Path(graphml_path).expanduser()

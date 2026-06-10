@@ -1,9 +1,7 @@
-# Runtime data
+# Data
 workspace/
-*.graphml
-*.vdb/
-*.fts5
-*.kv
+*.bak
+*.tmp
 
 # Python
 __pycache__/
@@ -11,21 +9,18 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+.eggs/
+
+# Environment
 .venv/
+.env
+.python-version
 
 # IDE
 .vscode/
 .idea/
+*.swp
 
 # OS
 .DS_Store
-
-# Env
-.env
-.env.local
-
-# Temp
-*.bak
-*.tmp
-INTEGRATION_ARCHITECTURE.md
-MIGRATION_PLAN.md
+Thumbs.db

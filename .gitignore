@@ -1,0 +1,31 @@
+# Runtime data
+workspace/
+*.graphml
+*.vdb/
+*.fts5
+*.kv
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+
+# Env
+.env
+.env.local
+
+# Temp
+*.bak
+*.tmp
+INTEGRATION_ARCHITECTURE.md
+MIGRATION_PLAN.md

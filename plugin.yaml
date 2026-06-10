@@ -1,0 +1,10 @@
+name: hyuncello_kg
+version: 1.0.0
+description: "Hyuncello KG — Knowledge Graph-based persistent memory with structured recall, origin tracking, and confidence scoring."
+pip_dependencies:
+  - hyuncello-kg
+hooks:
+  - prefetch
+  - sync_turn
+  - on_session_end
+  - on_memory_write

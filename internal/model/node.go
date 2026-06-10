@@ -1,10 +1,9 @@
 package model
 
 // Node represents a knowledge graph node.
-// JSON tags match the DuckDB nodes table schema for compatibility.
 type Node struct {
-	NodeID      string   `json:"node_id"`
-	EntityType  string   `json:"entity_type"`
+	NodeID      string   `json:"id"`
+	EntityType  string   `json:"type"`
 	Description string   `json:"description"`
 	Source      string   `json:"source"`
 	Category    string   `json:"category"`
@@ -14,8 +13,8 @@ type Node struct {
 	Aliases     []string `json:"aliases"`
 	MergeCount  int      `json:"merge_count"`
 	ValidFrom   string   `json:"valid_from"`
-	ValidUntil  string   `json:"valid_until"`
-	CreatedAt   string   `json:"created_at"`
-	UpdatedAt   string   `json:"updated_at"`
-	Provenance  string   `json:"provenance_json"` // JSON string stored as-is
+	ValidTo     string   `json:"valid_to"`
+	CreatedAt   string   `json:"created_at,omitempty"`
+	UpdatedAt   string   `json:"updated_at,omitempty"`
+	Provenance  string   `json:"provenance"` // JSON string stored as-is
 }

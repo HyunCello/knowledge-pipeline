@@ -20,10 +20,12 @@ var (
 
 func main() {
 	var (
-		flagJSON   bool
-		flagTopK   int
-		flagMode   string
-		flagDBPath string
+		flagJSON        bool
+		flagTopK        int
+		flagQueryMode   string
+		flagDBPath      string
+		flagExtractMode string
+		flagIngestSrc   string
 	)
 
 	rootCmd := &cobra.Command{
@@ -83,7 +85,7 @@ Results are printed as JSON to stdout when --json is set.`,
 			}
 			defer vs.Close()
 
-			mode := query.PipelineMode(flagMode)
+			mode := query.PipelineMode(flagQueryMode)
 			pipeline := query.NewQueryPipeline(gs, vs, mode)
 
 			result, err := pipeline.Search(queryText, flagTopK)
@@ -119,7 +121,7 @@ Results are printed as JSON to stdout when --json is set.`,
 	}
 	queryCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
 	queryCmd.Flags().IntVar(&flagTopK, "top-k", 10, "Maximum number of results")
-	queryCmd.Flags().StringVar(&flagMode, "mode", "all", "Search mode: all|graph|vector|keyword")
+	queryCmd.Flags().StringVar(&flagQueryMode, "mode", "all", "Search mode: all|graph|vector|keyword")
 	queryCmd.Flags().StringVar(&flagDBPath, "db", "", "Override DuckDB path")
 
 	// --- stats ---
@@ -259,7 +261,7 @@ Results are printed as JSON to stdout when --json is set.`,
 				return fmt.Errorf("load config: %w", err)
 			}
 
-			method := flagMode
+			method := flagExtractMode
 			if method == "" {
 				method = "dual"
 			}
@@ -295,14 +297,14 @@ Results are printed as JSON to stdout when --json is set.`,
 		},
 	}
 	extractCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
-	extractCmd.Flags().StringVar(&flagMode, "mode", "dual", "Extraction mode: dual|mecab|llm")
+	extractCmd.Flags().StringVar(&flagExtractMode, "mode", "dual", "Extraction mode: dual|mecab|llm")
 
 	// --- ingest ---
 	ingestCmd := &cobra.Command{
 		Use:   "ingest",
 		Short: "Ingest external data into KG (Linear, Notion, Slack)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			source := flagMode
+			source := flagIngestSrc
 			if source == "" {
 				source = "linear"
 			}
@@ -334,7 +336,7 @@ Results are printed as JSON to stdout when --json is set.`,
 			return nil
 		},
 	}
-	ingestCmd.Flags().StringVar(&flagMode, "source", "linear", "Data source: linear|notion|slack")
+	ingestCmd.Flags().StringVar(&flagIngestSrc, "source", "linear", "Data source: linear|notion|slack")
 
 	// --- sync-turn ---
 	syncTurnCmd := &cobra.Command{

@@ -104,7 +104,7 @@ func (s *DuckDBVectorStore) SearchByEmbedding(embedding []float32, topK int) ([]
 	arrJSON, _ := json.Marshal(embedding)
 
 	query := fmt.Sprintf(`
-		SELECT chunk_id, source, metadata,
+		SELECT chunk_id, source, content,
 			array_cosine_similarity(embedding, %s::FLOAT[%d]) as score
 		FROM vdb
 		ORDER BY score DESC
@@ -121,9 +121,9 @@ func (s *DuckDBVectorStore) SearchByEmbedding(embedding []float32, topK int) ([]
 	for rows.Next() {
 		var r model.SearchResult
 		var chunkID, source string
-		var metadataJSON sql.NullString
+		var content sql.NullString
 		var score float64
-		err := rows.Scan(&chunkID, &source, &metadataJSON, &score)
+		err := rows.Scan(&chunkID, &source, &content, &score)
 		if err != nil {
 			return nil, fmt.Errorf("scan vector result: %w", err)
 		}
@@ -131,8 +131,8 @@ func (s *DuckDBVectorStore) SearchByEmbedding(embedding []float32, topK int) ([]
 		r.Source = "vector"
 		r.Score = score
 		r.Metadata = map[string]any{"chunk_id": chunkID}
-		if metadataJSON.Valid {
-			r.Metadata["metadata"] = metadataJSON.String
+		if content.Valid {
+			r.Content = content.String
 		}
 		results = append(results, r)
 	}

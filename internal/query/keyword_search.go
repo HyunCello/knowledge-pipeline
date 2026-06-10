@@ -25,17 +25,17 @@ func keywordSearchDirect(gs *store.DuckDBGraphStore, query string, topK int) ([]
 		return nil, nil
 	}
 
-	// Build LIKE conditions for vdb metadata search — use OR for broader matching
+	// Build LIKE conditions for vdb content search — use OR for broader matching
 	conditions := make([]string, 0, len(keywords))
 	args := make([]any, 0, len(keywords))
 	for i, kw := range keywords {
-		conditions = append(conditions, fmt.Sprintf("metadata::VARCHAR LIKE $%d", i+1))
+		conditions = append(conditions, fmt.Sprintf("content LIKE $%d", i+1))
 		args = append(args, "%"+kw+"%")
 	}
 	whereClause := strings.Join(conditions, " OR ")
 
 	querySQL := fmt.Sprintf(`
-		SELECT chunk_id, source, metadata
+		SELECT chunk_id, source, content
 		FROM vdb
 		WHERE %s
 		LIMIT %d
@@ -50,20 +50,17 @@ func keywordSearchDirect(gs *store.DuckDBGraphStore, query string, topK int) ([]
 	var results []model.SearchResult
 	for rows.Next() {
 		var chunkID, source string
-		var metadataJSON sql.NullString
-		err := rows.Scan(&chunkID, &source, &metadataJSON)
+		var content sql.NullString
+		err := rows.Scan(&chunkID, &source, &content)
 		if err != nil {
 			continue
 		}
 		metadata := map[string]any{
 			"chunk_id": chunkID,
 		}
-		if metadataJSON.Valid {
-			metadata["metadata"] = metadataJSON.String
-		}
 		r := model.SearchResult{
 			DocID:    chunkID,
-			Content:  metadataJSON.String, // Use metadata JSON as content placeholder
+			Content:  content.String,
 			Score:    1.0,
 			Source:   "keyword",
 			Metadata: metadata,

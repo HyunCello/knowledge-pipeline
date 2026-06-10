@@ -29,21 +29,22 @@ func GraphSearch(gs store.GraphStore, query string, topK int) ([]model.SearchRes
 // Step 1: Find nodes matching keywords via LIKE.
 // Step 2: Fetch 1-hop edges for matched nodes.
 func graphSearchDirect(gs *store.DuckDBGraphStore, keywords []string, topK int) ([]model.SearchResult, error) {
-	// Build WHERE clause with LIKE conditions on node_id, description, entity_type
+	// Build WHERE clause with LIKE conditions on id, description, type, aliases
+	// Note: aliases is VARCHAR[] so we cast to VARCHAR for LIKE matching
 	conditions := make([]string, 0, len(keywords))
 	args := make([]any, 0, len(keywords))
 	for i, kw := range keywords {
 		conditions = append(conditions, fmt.Sprintf(
-			"(n.node_id LIKE $%d OR n.description LIKE $%d OR n.entity_type LIKE $%d)",
-			i*3+1, i*3+2, i*3+3,
+			"(n.id LIKE $%d OR n.description LIKE $%d OR n.type LIKE $%d OR n.aliases::VARCHAR LIKE $%d)",
+			i*4+1, i*4+2, i*4+3, i*4+4,
 		))
-		args = append(args, "%"+kw+"%", "%"+kw+"%", "%"+kw+"%")
+		args = append(args, "%"+kw+"%", "%"+kw+"%", "%"+kw+"%", "%"+kw+"%")
 	}
 	whereClause := strings.Join(conditions, " OR ")
 
 	// Step 1: Find matching nodes
 	nodeQuery := fmt.Sprintf(`
-		SELECT n.node_id, n.entity_type, n.description, n.source, n.category, n.confidence
+		SELECT n.id, n.type, n.description, n.source, n.category, n.confidence
 		FROM nodes n
 		WHERE %s
 		LIMIT %d
@@ -100,7 +101,7 @@ func graphSearchDirect(gs *store.DuckDBGraphStore, keywords []string, topK int) 
 	// Step 2: 1-hop edge traversal for each matched node
 	for _, n := range matchedNodes {
 		edgeQuery := `
-			SELECT e.edge_id, e.source_id, e.target_id, e.relation, e.edge_description,
+			SELECT e.id, e.source_id, e.target_id, e.relation, e.description,
 				e.weight, e.category
 			FROM edges e
 			WHERE e.source_id = $1 OR e.target_id = $1

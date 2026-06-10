@@ -79,9 +79,13 @@ func (e *PipelineExtractor) Extract(text string) (*ExtractResult, error) {
 			log.Printf("[pipeline] tier3 mecab failed: %v — skipping", err)
 		} else if r != nil {
 			tier3 = r.Entities
-			// Fix tier field — MecabExtractor doesn't set it
+			// Fix tier + confidence fields — MecabExtractor may return tier=3 or tier=4 (heuristic)
 			for i := range tier3 {
-				tier3[i].Tier = 3
+				if tier3[i].Source == "heuristic" {
+					tier3[i].Tier = 4
+				} else {
+					tier3[i].Tier = 3
+				}
 				if tier3[i].Confidence == 0 {
 					tier3[i].Confidence = mecabConfidence(tier3[i].Type)
 				}
@@ -143,16 +147,60 @@ func mergeTiers(tier1, tier2, tier3 []Entity) []Entity {
 	return result
 }
 
-// normalizeKorean strips Korean post-position particles for dedup.
-// "김유현은" → "김유현", "SW2팀은" → "SW2팀"
-func normalizeKorean(s string) string {
-	particles := []string{"에서부터", "부터까지", "처럼", "에서", "까지", "하고", "으로", "로써", "로서", "이라고", "라고", "은", "는", "이", "가", "을", "를", "도", "에", "로", "과", "와", "의", "만", "조차", "마저", "까지", "부터"}
-	for _, p := range particles {
-		if len(s) > len(p) && strings.HasSuffix(s, p) {
-			return s[:len(s)-len(p)]
-		}
+// normalizeAliases maps known entity name variants to a canonical form.
+// This handles company/product names with mixed script variants:
+//
+//	"AROBOT" ↔ "AeiROBOT" ↔ "AeiROBOT&HERoEHS" → "AeiROBOT"
+//	"HERoEHS" ↔ "HERoEHS" → "HERoEHS"
+//
+// The canonical form is the most representative spelling (usually the official one).
+// Case-insensitive matching: "arobot" → "AeiROBOT".
+func normalizeAliases(s string) string {
+	// Canonical alias map: variant → canonical
+	// Keys are lowercased for case-insensitive lookup.
+	aliases := map[string]string{
+		"arobot":       "AeiROBOT",
+		"aeirobot":     "AeiROBOT",
+		"aei robot":    "AeiROBOT",
+		"heroehs":      "HERoEHS",
+		"her oehs":     "HERoEHS",
+		"arobot&heroehs": "AeiROBOT&HERoEHS",
+	}
+	if canonical, ok := aliases[strings.ToLower(s)]; ok {
+		return canonical
 	}
 	return s
+}
+
+// normalizeKorean strips Korean post-position particles for dedup,
+// then applies alias normalization.
+// "김유현은" → "김유현", "도현구로부터" → "도현구"
+// "AROBOT" → "AeiROBOT", "arobot" → "AeiROBOT"
+// Iteratively strips particles from the end until no more match,
+// handling compound particles like "으로부터" = "으로" + "부터".
+func normalizeKorean(s string) string {
+	particles := []string{
+		// 4-char particles first (longest match)
+		"에서부터", "부터까지", "이라고",
+		// 3-char particles
+		"처럼", "로써", "로서", "이라고", "라고",
+		// 2-char particles
+		"에서", "까지", "하고", "으로",
+		// 1-char particles
+		"은", "는", "이", "가", "을", "를", "도", "에", "로", "과", "와", "의", "만", "조차", "마저", "부터",
+	}
+	changed := true
+	for changed {
+		changed = false
+		for _, p := range particles {
+			if len(s) > len(p) && strings.HasSuffix(s, p) {
+				s = s[:len(s)-len(p)]
+				changed = true
+				break // restart from longest after each strip
+			}
+		}
+	}
+	return normalizeAliases(s)
 }
 
 // mecabConfidence assigns confidence to MeCab entities based on type.

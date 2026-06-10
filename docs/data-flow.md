@@ -18,7 +18,7 @@ API 조회 → Go ingest 서브커맨드 → DuckDB 노드/엣지 직삽입
 - **Slack**: confidence=0.65
 - **Obsidian**: confidence=0.80
 
-### sync_turn — 대화
+### alembic — 대화
 ```
 Hermes 세션 텍스트 → extract 서브커맨드 → 엔티티 추출 → DuckDB 삽입
 ```

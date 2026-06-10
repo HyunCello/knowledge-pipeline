@@ -1,7 +1,7 @@
 """hyuncello_kg — Knowledge Graph + RAG Pipeline + Hermes MemoryProvider
 
 3-layer architecture:
-  hermes/  — Hermes Agent integration (provider, sync_turn, prefetch, event_bus)
+  hermes/  — Hermes Agent integration (provider, alembic, prefetch, event_bus)
   core/    — KG²RAG engine (query, index, ingest, refine, sync, common)
   ports/   — Interface contracts (GraphStore, VectorStore, TextStore)
 """

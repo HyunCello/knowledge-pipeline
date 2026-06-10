@@ -24,7 +24,7 @@
   - [ ] Slack 메시지 → DualExtractor → DuckDB 삽입
 - [ ] **provenance 14필드 DB 실반영** (현재 스키마에 미반영)
 - [ ] **source 추론 보정** (unknown/other → 실제 소스 재분류)
-- [ ] **sync_turn Go 실구현** (현재 CLI 스텁만 있음)
+- [ ] **alembic Go 실구현** (현재 CLI 스텁만 있음)
 
 ---
 
@@ -39,7 +39,7 @@
 
 ## 4. 품질 개선 TODO (Phase 무관)
 
-- [ ] sync_turn NER 품질: 일반명사 person 오분류 수정
+- [ ] alembic NER 품질: 일반명사 person 오분류 수정
 - [ ] 엔티티 alias 자동 추론 (박시형/phillip/shpark 같은 변형)
 - [ ] FTS5 한글 토크나이저 → DuckDB n-gram 대체 (keyword_search 품질)
 - [ ] VDB 재구축 (기존 청크 품질 개선)

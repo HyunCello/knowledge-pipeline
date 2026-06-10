@@ -154,7 +154,7 @@ class GraphStore(Protocol):
 - [ ] 테스트 전체 통과
 - [ ] 게이트웨이 재시작 + 실세션 동작
 - [ ] 1-hop < 1ms 확인
-- [ ] sync_turn insert 동작
+- [ ] alembic insert 동작
 - [ ] GraphML 읽기전용 보존
 
 ## 위험

@@ -59,7 +59,7 @@
 | **스토리지** | Mem0 Platform API (클라우드) |
 | **리트리벌** | 벡터 유사도 + 옵션 rerank. profile()은 전체 메모리 조회 |
 | **Entity Resolution** | 서버 사이드 (자동 중복제거/통합) |
-| **자동 추출** | add() 시 서버에서 LLM 기반 fact 추출 + 중복제거. sync_turn에서 메시지 전송 |
+| **자동 추출** | add() 시 서버에서 LLM 기반 fact 추출 + 중복제거. alembic에서 메시지 전송 |
 | **Trust/Scoring** | ❌ 명시적 trust 없음 (유사도 기반) |
 | **Prefetch** | queue_prefetch → 백그라운드 스레드 (3초 join). profile + search 병렬 |
 | **에러 처리** | ✅ Circuit Breaker (threshold=5, cooldown=120s). _is_breaker_open(), _record_success(), _record_failure() |
@@ -74,7 +74,7 @@
 | **스토리지** | 로컬 파일시스템 (brv context tree) + 옵션 클라우드 동기화 |
 | **리트리벌** | brv query (fuzzy text → LLM 검색). 계층적 컨텍스트 트리 |
 | **Entity Resolution** | ❌ 명시적 없음 (brv가 내부 처리) |
-| **자동 추출** | sync_turn → brv curate (LLM이 자동 분류/조직화). on_session_end에서 전체 세션 curate |
+| **자동 추출** | alembic → brv curate (LLM이 자동 분류/조직화). on_session_end에서 전체 세션 curate |
 | **Trust/Scoring** | ❌ 없음 |
 | **Prefetch** | queue_prefetch → 백그라운드 스레드 (5초 join). brv query |
 | **에러 처리** | ❌ Circuit Breaker 없음. subprocess timeout, FileNotFoundError 처리 |
@@ -89,7 +89,7 @@
 | **스토리지** | OpenViking 서버 (viking:// URI 스킴, 계층적 파일시스템 + 벡터 인덱스) |
 | **리트리벌** | /api/v1/search/find (벡터 + 키워드 하이브리드). memories/resources/skills 3카테고리 |
 | **Entity Resolution** | 서버 사이드 (6개 카테고리 자동 추출: profile, preferences, entities, events, cases, patterns) |
-| **자동 추출** | sync_turn → 세션 메시지 전송. on_session_end → commit (서버에서 메모리 추출 트리거) |
+| **자동 추출** | alembic → 세션 메시지 전송. on_session_end → commit (서버에서 메모리 추출 트리거) |
 | **Trust/Scoring** | search score (0~1). 카테고리 기반 분류 (preference/entity/event/case/pattern) |
 | **Prefetch** | queue_prefetch → 백그라운드 스레드 (3초 join). top_k=5 |
 | **에러 처리** | ❌ Circuit Breaker 없음. health() 체크는 initialize에서만 |
@@ -104,7 +104,7 @@
 | **스토리지** | RetainDB Cloud API + 로컬 SQLite write-behind 큐 (crash-safe) |
 | **리트리벌** | query_context (세션 컨텍스트) + search (시맨틱) + profile. _build_overlay로 중복제거 |
 | **Entity Resolution** | 서버 사이드. _build_overlay에서 _norm() 정규화로 로컬 중복제거 |
-| **자동 추출** | sync_turn → _WriteQueue (SQLite-backed) → 비동기 ingest. on_memory_write 미러링 |
+| **자동 추출** | alembic → _WriteQueue (SQLite-backed) → 비동기 ingest. on_memory_write 미러링 |
 | **Trust/Scoring** | importance 파라미터 (기본 0.7). memory_type (factual 등). agent self-model |
 | **Prefetch** | queue_prefetch → 3개 병렬 스레드 (context + dialectic + agent_model). thread accumulation 방지 (이전 스레드 join) |
 | **에러 처리** | _WriteQueue: 실패 시 last_error 기록 + 2초 후 재시도. shutdown 시 큐 드레인. 크래시 후 재시작 시 pending_rows 재생 |
@@ -119,7 +119,7 @@
 | **스토리지** | Supermemory Cloud API (container_tag으로 네임스페이스 분리) |
 | **리트리벌** | search_memories (벡터 + 옵션 rerank). get_profile (static + dynamic + search). entity_context 지원 |
 | **Entity Resolution** | 서버 사이드. _detect_category()로 자동 분류 |
-| **자동 추출** | sync_turn → _session_turns 버퍼링. on_session_end → ingest_conversation (전체 세션). on_session_switch에서 이전 세션 flush |
+| **자동 추출** | alembic → _session_turns 버퍼링. on_session_end → ingest_conversation (전체 세션). on_session_switch에서 이전 세션 flush |
 | **Trust/Scoring** | similarity 점수 (0~1 → 100% 변환). static vs dynamic 메모리 분리 |
 | **Prefetch** | prefetch() 동기 실행 (profile + search). auto_recall 설정. profile_frequency (N턴마다) |
 | **에러 처리** | ❌ Circuit Breaker 없음. HTTPError / Exception try-except |
@@ -136,7 +136,7 @@
 | **스토리지** | GraphML (로컬 파일) + VectorDB (KURE-v1/bge-m3) + FTS5. NetworkX 그래프 (메모리 내) |
 | **리트리벌** | triple_query_sync: Vector(0.4) + KG N-hop(0.3) + Keyword FTS5(0.3) → RRF 병합. Multi-query 변형 3개 |
 | **Entity Resolution** | 대소문자/하이픈/대괄호 정규화. _find_node_by_entity_id (LightRAG 정수 node_id 대응). origins 필드로 다중 출처 추적 |
-| **자동 추출** | sync_turn: MeCab(2ms) → LLM 폴백(GLM-5.1-Instant, 1~2초). _insert_entities 품질 게이트 (한국어 조사/어미/블랙리스트/길이/confidence≥0.7) |
+| **자동 추출** | alembic: MeCab(2ms) → LLM 폴백(GLM-5.1-Instant, 1~2초). _insert_entities 품질 게이트 (한국어 조사/어미/블랙리스트/길이/confidence≥0.7) |
 | **Trust/Scoring** | confidence 필드 (0~1, 기본 0.6). confidence_reason. factcheck 툴로 조회. kg_factcheck으로 출처/신뢰도 검증 |
 | **Prefetch** | on_turn_start → _start_prefetch_thread (백그라운드). 첫 턴 2초, 이후 1.5초 join. _refine_query (MeCab + 불용어 제거) + 3개 변형 |
 | **에러 처리** | ✅ Circuit Breaker (max_failures=5, cooldown=120s). record_success/record_failure |
@@ -320,7 +320,7 @@
 
 #### 7.1 Write-behind 큐 도입
 ```
-# 현재: sync_turn에서 직접 insert_entity → 크래시 시 손실
+# 현재: alembic에서 직접 insert_entity → 크래시 시 손실
 # 개선: SQLite-backed _WriteQueue 패턴 (RetainDB 방식)
 class _KGWriteQueue:
     """SQLite-backed async write queue. Survives crashes."""
@@ -495,7 +495,7 @@ def _reasoning_level(self, query: str) -> str:
 #### 7.10 on_memory_write 보강
 ```python
 # 현재: LLM 추출만 → 실패 시 memory:접두어 노드
-# 개선: MeCab 1차 + LLM 2차 (sync_turn과 동일한 파이프라인)
+# 개선: MeCab 1차 + LLM 2차 (alembic과 동일한 파이프라인)
 def on_memory_write(self, action, target, content, metadata=None, **kwargs):
     if action in ("add", "replace") and target in ("user", "memory"):
         # 1차: MeCab (빠름)

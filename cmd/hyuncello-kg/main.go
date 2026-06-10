@@ -338,9 +338,9 @@ Results are printed as JSON to stdout when --json is set.`,
 	}
 	ingestCmd.Flags().StringVar(&flagIngestSrc, "source", "linear", "Data source: linear|notion|slack")
 
-	// --- sync-turn ---
-	syncTurnCmd := &cobra.Command{
-		Use:   "sync-turn [user-text]",
+	// --- alembic ---
+	alembicCmd := &cobra.Command{
+		Use:   "alembic [user-text]",
 		Short: "Extract entities from conversation and insert into KG",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -363,16 +363,16 @@ Results are printed as JSON to stdout when --json is set.`,
 				return enc.Encode(result)
 			}
 
-			fmt.Printf("sync-turn: extracted %d entities (method=%s)\n", result.Count, result.Method)
+			fmt.Printf("alembic: extracted %d entities (method=%s)\n", result.Count, result.Method)
 			for i, e := range result.Entities {
 				fmt.Printf("%d. [%s] %s\n", i+1, e.Type, e.Name)
 			}
 			return nil
 		},
 	}
-	syncTurnCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
+	alembicCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
 
-	rootCmd.AddCommand(versionCmd, queryCmd, statsCmd, hopCmd, getNodeCmd, extractCmd, ingestCmd, syncTurnCmd)
+	rootCmd.AddCommand(versionCmd, queryCmd, statsCmd, hopCmd, getNodeCmd, extractCmd, ingestCmd, alembicCmd)
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)

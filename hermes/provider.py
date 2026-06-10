@@ -189,7 +189,7 @@ class HyuncelloKGMemoryProvider:
     def queue_prefetch(self, query: str, *, session_id: str = "", **kwargs) -> None:
         pass
 
-    def sync_turn(self, user_content: str, assistant_content: str, *, session_id: str = "", messages=None, **kwargs) -> None:
+    def alembic(self, user_content: str, assistant_content: str, *, session_id: str = "", messages=None, **kwargs) -> None:
         if self._shutdown_flag:
             return
         if not self._config.get("auto_sync", True):
@@ -204,9 +204,9 @@ class HyuncelloKGMemoryProvider:
             try:
                 result = self._go_call("extract", user_content, "--json")
                 if result:
-                    logger.info(f"sync_turn: Go extract 결과 = {result}")
+                    logger.info(f"alembic: Go extract 결과 = {result}")
             except Exception as e:
-                logger.error(f"sync_turn 오류: {e}")
+                logger.error(f"alembic 오류: {e}")
 
         self._sync_thread = threading.Thread(target=_do_sync, daemon=True, name="kg-sync")
         self._sync_thread.start()

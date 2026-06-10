@@ -100,7 +100,7 @@ Go 프로젝트는 플러그인 루트(`~/.hermes/plugins/hyuncello_kg/`)에 직
 ### 삭제 예정 Python 파일 (Go 완료 후)
 
 Go Phase 2 완료 시 삭제:
-- `hermes/sync_turn.py`, `hermes/prefetch.py`, `hermes/event_bus.py`
+- `hermes/alembic.py`, `hermes/prefetch.py`, `hermes/event_bus.py`
 - `hermes/kg_client.py`, `hermes/schemas.py`
 - `core/` 전체 (common/, query/, index/, ingest/, refine/, sync/)
 - `ports/` 전체 (duckdb_*.py)
@@ -356,7 +356,7 @@ hyuncello-kg
 ├── ingest        # 소스 수집 (Linear/Notion/Slack)
 ├── extract       # 엔티티 추출 (MeCab + LLM)
 ├── prefetch      # 사전 조회 (prefetch)
-├── sync-turn     # Hermes 턴 동기화 (엔티티 추출 + 삽입)
+├── alembic      # Hermes 턴 동기화 (엔티티 추출 + 삽입)
 ├── refine        # 그래프 정제
 ├── sync          # Obsidian 동기화
 ├── stats         # KG 통계
@@ -424,15 +424,15 @@ hyuncello-kg refine --json --stats-only
 hyuncello-kg sync --json --vault ~/obsidian/vault
 ```
 
-#### `sync-turn` — Hermes 턴 동기화
+#### `alembic` — Hermes 턴 동기화
 
 ```
-hyuncello-kg sync-turn --json --conversation '...'
+hyuncello-kg alembic --json --conversation '...'
 ```
 
 stdin으로 JSON 입력도 지원:
 ```bash
-echo '{"conversation": "...", "turn_number": 5}' | hyuncello-kg sync-turn --json --stdin
+echo '{"conversation": "...", "turn_number": 5}' | hyuncello-kg alembic --json --stdin
 ```
 
 | 플래그 | 타입 | 기본값 | 설명 |
@@ -500,7 +500,7 @@ Hermes 플러그인 인터페이스(`provider.py`)는 Python을 유지하되, �
 | `activate()` | `which hyuncello-kg` | 바이너리 존재 확인 |
 | `on_memory_read(query)` | `hyuncello-kg query --json "query"` | 3-way 병렬 검색 |
 | `on_memory_write(content)` | `hyuncello-kg extract --json --text "content"` | 이중 추출 |
-| `sync_turn(conversation, turn)` | `hyuncello-kg sync-turn --json --conversation '...'` | 턴 동기화 |
+| `alembic(conversation, turn)` | `hyuncello-kg alembic --json --conversation '...'` | 턴 동기화 |
 | `prefetch(query)` | `hyuncello-kg prefetch --json "query"` | 사전 조회 |
 | `search(query, top_k)` | `hyuncello-kg query --json --top-k N "query"` | 검색 |
 | `insert_entity(name, ...)` | `hyuncello-kg extract --json --mode llm "name: description"` | 엔티티 삽입 |
@@ -558,9 +558,9 @@ class GoBridge:
     def extract(self, text: str, mode: str = "dual") -> dict:
         return self._run(["extract", "--json", "--mode", mode, text])
 
-    def sync_turn(self, conversation: str, turn_number: int = 0) -> dict:
+    def alembic(self, conversation: str, turn_number: int = 0) -> dict:
         return self._run(
-            ["sync-turn", "--json", "--turn-number", str(turn_number), conversation],
+            ["alembic", "--json", "--turn-number", str(turn_number), conversation],
             timeout=60.0,
         )
 
@@ -609,8 +609,8 @@ class MemoryProvider:
     def on_memory_write(self, content: str) -> None:
         self._go.extract(content)
 
-    def sync_turn(self, conversation: str, turn_number: int) -> None:
-        self._go.sync_turn(conversation, turn_number)
+    def alembic(self, conversation: str, turn_number: int) -> None:
+        self._go.alembic(conversation, turn_number)
 ```
 
 ---
@@ -890,7 +890,7 @@ func (c *APIClient) Request(
 - [ ] `hermes/provider.py` — GoBridge subprocess 래퍼로 교체
 - [ ] **검증**: Python 검색 결과와 Go 검색 결과 A/B 테스트
 - [ ] **검증**: 전체 E2E 테스트 + Python 폴백 동작 확인
-- [ ] **Go 완료 후 Python 삭제**: core/, ports/, hermes/sync_turn.py 등 제거
+- [ ] **Go 완료 후 Python 삭제**: core/, ports/, hermes/alembic.py 등 제거
 
 ### Phase 3: 전체 기능 (2주)
 
@@ -899,7 +899,7 @@ func (c *APIClient) Request(
 - [ ] `internal/sync/` — Obsidian 동기화
 - [ ] `internal/eventbus/` — Write-Behind 이벤트 버스
 - [ ] `internal/common/` — API 클라이언트 인프라
-- [ ] 전체 CLI 서브커맨드 구현 (ingest, refine, sync, prefetch, sync-turn)
+- [ ] 전체 CLI 서브커맨드 구현 (ingest, refine, sync, prefetch, alembic)
 - [ ] **검증**: 전체 E2E 테스트
 
 ### Phase 4: 최적화 + 전환 (1주)

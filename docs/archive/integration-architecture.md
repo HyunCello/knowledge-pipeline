@@ -12,7 +12,7 @@
 │  │  adapter/                                   │ │  ← Layer 1: Hermes 연동
 │  │    provider.py   MemoryProvider 구현        │ │
 │  │    kg_client.py  GraphStore 구현체          │ │
-│  │    sync_turn.py  엔티티 추출 → 삽입        │ │
+│  │    alembic.py  엔티티 추출 → 삽입        │ │
 │  │    prefetch.py   쿼리 prefetch              │ │
 │  │    event_bus.py  Write-Behind 큐            │ │
 │  │    schemas.py    툴/설정 스키마             │ │
@@ -67,7 +67,7 @@ hyuncello_kg/                          # git 리포 루트
 │   │                                  #     - search → core.query 위임
 │   │                                  #     - insert_entity/relation → direct GraphML 조작
 │   │                                  #     - factcheck → graph 순회
-│   ├── sync_turn.py                   #   sync_turn 파이프라인
+│   ├── alembic.py                   #   alembic 파이프라인
 │   │                                  #     - MeCab/Kiwi 형태소 분석
 │   │                                  #     - LLM 폴백 엔티티 추출
 │   │                                  #     - 품질 게이트 + persist
@@ -158,7 +158,7 @@ hyuncello_kg/                          # git 리포 루트
 │   ├── conftest.py
 │   ├── adapter/                       #   adapter 테스트 (신규)
 │   │   ├── test_provider.py
-│   │   └── test_sync_turn.py
+│   │   └── test_alembic.py
 │   ├── core/
 │   │   ├── test_common.py
 │   │   ├── test_query.py
@@ -195,7 +195,7 @@ hyuncello_kg/                          # git 리포 루트
 |------|--------|-------|
 | adapter/kg_client.py | `from hyuncello_kg.query.triple_query import triple_query_sync` | `from hyuncello_kg.core.query.triple_query import triple_query_sync` |
 | adapter/kg_client.py | `from hyuncello_kg.query.graph_search import invalidate_graph_cache` | `from hyuncello_kg.core.query.graph_search import invalidate_graph_cache` |
-| adapter/sync_turn.py | `from hyuncello_kg.common.api import load_llm_credentials` | `from hyuncello_kg.core.common.api import load_llm_credentials` |
+| adapter/alembic.py | `from hyuncello_kg.common.api import load_llm_credentials` | `from hyuncello_kg.core.common.api import load_llm_credentials` |
 | adapter/prefetch.py | `from hyuncello_kg.common.keyword_extractor import extract_keywords` | `from hyuncello_kg.core.common.keyword_extractor import extract_keywords` |
 
 ### core 내부 (36파일, 모두 `..` → `...` 로 1단계 깊어짐)
@@ -224,7 +224,7 @@ hyuncello_kg/                          # git 리포 루트
 | FROM (현위치) | TO (통합 후) |
 |--------------|-------------|
 | `plugins/hyuncello_kg/__init__.py` | `__init__.py` (register만) + `adapter/provider.py` (본체) |
-| `plugins/hyuncello_kg/command.py` | `adapter/sync_turn.py` |
+| `plugins/hyuncello_kg/command.py` | `adapter/alembic.py` |
 | `plugins/hyuncello_kg/query_service.py` | `adapter/prefetch.py` |
 | `plugins/hyuncello_kg/event_bus.py` | `adapter/event_bus.py` |
 | `plugins/hyuncello_kg/schemas.py` | `adapter/schemas.py` |
@@ -251,7 +251,7 @@ adapter는 **Hermes에만** 의존. core는 **Hermes를 모름**.
 ```
 adapter/provider.py:
   from .kg_client import _KGClient         # adapter 내부
-  from .sync_turn import extract_and_insert # adapter 내부
+  from .alembic import extract_and_insert # adapter 내부
   from .prefetch import PrefetchManager    # adapter 내부
   from hyuncello_kg.core.query.triple_query import triple_query_sync  # core로 위임
 ```
@@ -269,9 +269,9 @@ ports는 **양쪽이 공유하는 계약**.
 - core.refine.loader가 GraphStore를 소비 (미래)
 - 그래서 adapter나 core 어느 쪽에도 종속되지 않는 별도 레이어
 
-### 3. command.py → adapter/sync_turn.py로 이름 변경
+### 3. command.py → adapter/alembic.py로 이름 변경
 
-"command"는 CQRS의 Command(명령)처럼 보이지만, 실제로는 sync_turn 전용 추출+삽입 파이프라인. 이름이 역할을 정확히 설명하게.
+"command"는 CQRS의 Command(명령)처럼 보이지만, 실제로는 alembic 전용 추출+삽입 파이프라인. 이름이 역할을 정확히 설명하게.
 
 ### 4. query_service.py → adapter/prefetch.py로 이름 변경
 

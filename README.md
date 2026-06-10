@@ -73,7 +73,7 @@ bin/hyuncello-kg extract "삼성전자는 2024년에 280조 원의 매출을 기
 bin/hyuncello-kg ingest --source slack --input messages.json
 
 # 턴 동기화
-bin/hyuncello-kg sync-turn "사용자가 물어본 내용"
+bin/hyuncello-kg alembic "사용자가 물어본 내용"
 ```
 
 ## 문서 인덱스

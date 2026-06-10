@@ -118,9 +118,11 @@ func (e *MecabExtractor) parseMeCabOutput(output string) []Entity {
 
 		entityType := nounType(feature)
 		entities = append(entities, Entity{
-			Name:   surface,
-			Type:   entityType,
-			Source: "mecab",
+			Name:       surface,
+			Type:       entityType,
+			Source:     "mecab",
+			Confidence: 0, // PipelineExtractor will assign via mecabConfidence()
+			Tier:       3,
 		})
 	}
 
@@ -202,9 +204,11 @@ func (e *MecabExtractor) extractHeuristic(text string) []Entity {
 		if len([]rune(run)) >= e.minLen && !seen[run] {
 			seen[run] = true
 			entities = append(entities, Entity{
-				Name:   run,
-				Type:   "person_or_concept",
-				Source: "mecab",
+				Name:       run,
+				Type:       "person_or_concept",
+				Source:     "heuristic",
+				Confidence: 0.15,
+				Tier:       4,
 			})
 		}
 	}
@@ -277,9 +281,11 @@ func extractCapitalized(text string) []Entity {
 				}
 				if alphaCount == len(runes) {
 					entities = append(entities, Entity{
-						Name:   f,
-						Type:   "person_or_org",
-						Source: "mecab",
+						Name:       f,
+						Type:       "person_or_org",
+						Source:     "heuristic",
+						Confidence: 0.15,
+						Tier:       4,
 					})
 				}
 			}
@@ -296,9 +302,11 @@ func extractPatterns(text string) []Entity {
 		// Version patterns: v0.1.0, 0.1.0, etc.
 		if strings.HasPrefix(f, "v") && len(f) > 1 {
 			entities = append(entities, Entity{
-				Name:   f,
-				Type:   "version",
-				Source: "mecab",
+				Name:       f,
+				Type:       "version",
+				Source:     "heuristic",
+				Confidence: 0.15,
+				Tier:       4,
 			})
 		}
 	}

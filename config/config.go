@@ -13,6 +13,7 @@ type Config struct {
 	DBPath       string       `yaml:"db_path"`
 	Embedding    EmbeddingCfg `yaml:"embedding"`
 	Server       ServerCfg    `yaml:"server"`
+	NER          NERCfg       `yaml:"ner"`
 }
 
 // EmbeddingCfg configures the embedding API endpoint.
@@ -28,12 +29,20 @@ type ServerCfg struct {
 	Addr string `yaml:"addr"`
 }
 
+// NERCfg configures the NER pipeline endpoints.
+type NERCfg struct {
+	GlinerURL string `yaml:"gliner_url"`
+	KiwiURL   string `yaml:"kiwi_url"`
+}
+
 // Default workspace paths
 const (
-	DefaultDBRelPath = "~/.hermes/plugins/hyuncello_kg/workspace/duckdb_kg.duckdb"
-	DefaultEmbedAPI  = "http://localhost:11434/v1"
-	DefaultEmbedModel = "bge-m3"
-	DefaultDimension  = 1024
+	DefaultDBRelPath    = "~/.hermes/plugins/hyuncello_kg/workspace/duckdb_kg.duckdb"
+	DefaultEmbedAPI    = "http://localhost:11434/v1"
+	DefaultEmbedModel  = "bge-m3"
+	DefaultDimension   = 1024
+	DefaultNERGlinerURL = "http://localhost:9999"
+	DefaultNERKiwiURL   = "http://localhost:9998"
 )
 
 // Load reads configuration from YAML file and environment variables.
@@ -45,6 +54,10 @@ func Load(path string) (*Config, error) {
 			APIBase:   DefaultEmbedAPI,
 			Model:     DefaultEmbedModel,
 			Dimension: DefaultDimension,
+		},
+		NER: NERCfg{
+			GlinerURL: DefaultNERGlinerURL,
+			KiwiURL:   DefaultNERKiwiURL,
 		},
 	}
 
@@ -78,6 +91,12 @@ func Load(path string) (*Config, error) {
 	}
 	if v := os.Getenv("HYKG_EMBED_API_KEY"); v != "" {
 		cfg.Embedding.APIKey = v
+	}
+	if v := os.Getenv("HYKG_NER_GLINER_URL"); v != "" {
+		cfg.NER.GlinerURL = v
+	}
+	if v := os.Getenv("HYKG_NER_KIWI_URL"); v != "" {
+		cfg.NER.KiwiURL = v
 	}
 
 	return cfg, nil

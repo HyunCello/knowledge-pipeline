@@ -252,7 +252,7 @@ Results are printed as JSON to stdout when --json is set.`,
 	// --- extract ---
 	extractCmd := &cobra.Command{
 		Use:   "extract [text]",
-		Short: "Extract entities from text (MeCab heuristic + LLM fallback)",
+		Short: "Extract entities from text (GLiNER + Kiwi + MeCab pipeline)",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := args[0]
@@ -263,19 +263,22 @@ Results are printed as JSON to stdout when --json is set.`,
 
 			method := flagExtractMode
 			if method == "" {
-				method = "dual"
+				method = "pipeline"
 			}
 
 			var result *extract.ExtractResult
 			switch method {
+			case "pipeline":
+				ext := extract.NewPipelineExtractor(cfg.NER.GlinerURL, cfg.NER.KiwiURL)
+				result, err = ext.Extract(text)
 			case "mecab":
 				ext := extract.NewMecabExtractor()
 				result, err = ext.Extract(text)
 			case "llm":
 				ext := extract.NewLLMExtractor(cfg.Embedding.APIBase, cfg.Embedding.Model, cfg.Embedding.APIKey)
 				result, err = ext.Extract(text)
-			default: // dual
-				ext := extract.NewDualExtractor(cfg.Embedding.APIBase, cfg.Embedding.Model, cfg.Embedding.APIKey)
+			default: // pipeline
+				ext := extract.NewPipelineExtractor(cfg.NER.GlinerURL, cfg.NER.KiwiURL)
 				result, err = ext.Extract(text)
 			}
 
@@ -297,7 +300,7 @@ Results are printed as JSON to stdout when --json is set.`,
 		},
 	}
 	extractCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
-	extractCmd.Flags().StringVar(&flagExtractMode, "mode", "dual", "Extraction mode: dual|mecab|llm")
+	extractCmd.Flags().StringVar(&flagExtractMode, "mode", "pipeline", "Extraction mode: pipeline|mecab|llm")
 
 	// --- ingest ---
 	ingestCmd := &cobra.Command{
@@ -351,7 +354,7 @@ Results are printed as JSON to stdout when --json is set.`,
 			}
 
 			// Extract
-			ext := extract.NewDualExtractor(cfg.Embedding.APIBase, cfg.Embedding.Model, cfg.Embedding.APIKey)
+			ext := extract.NewPipelineExtractor(cfg.NER.GlinerURL, cfg.NER.KiwiURL)
 			result, err := ext.Extract(text)
 			if err != nil {
 				return fmt.Errorf("extract: %w", err)

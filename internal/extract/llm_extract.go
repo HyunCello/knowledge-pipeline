@@ -125,9 +125,13 @@ func parseExtractResponse(content string) []Entity {
 		json.Unmarshal([]byte(wrapped), &entities)
 	}
 
-	// Set source
+	// Set source + tier + confidence
 	for i := range entities {
 		entities[i].Source = "llm"
+		entities[i].Tier = 2
+		if entities[i].Confidence == 0 {
+			entities[i].Confidence = 0.6
+		}
 	}
 
 	return entities

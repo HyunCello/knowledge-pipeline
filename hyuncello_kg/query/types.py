@@ -10,6 +10,7 @@ class SearchResult:
     content: str
     score: float
     source: str  # "vector" | "kg" | "keyword"
+    metadata: dict = field(default_factory=dict)  # 추가: degree, entity_type 등
 
 
 @dataclass

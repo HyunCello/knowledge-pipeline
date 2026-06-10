@@ -1,6 +1,6 @@
 """
 KG 정제 — 노이즈 제거 + 중복 병합
-기존 /tmp/kg_clean.py + kg_clean2.py 통합
+기존 /tmp/kg_clean.py 통합
 """
 import re
 import networkx as nx

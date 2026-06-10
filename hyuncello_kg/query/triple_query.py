@@ -55,8 +55,19 @@ async def triple_query(query: str, top_k: int = 10, fast: bool = False) -> Query
     print(f"KG: {len(kg_results)}개")
     print(f"키워드: {len(kw_results)}개")
 
-    # 3) RRF 병합
-    merged = rrf_merge([vector_results, kg_results, kw_results], k=config.query.rrf_k)
+    # 3) RRF 병합 (가중치 + 텍스트 오버랩 + 그래프 중심성)
+    # KG 결과에서 degree 정보 추출
+    graph_degrees = {}
+    for r in kg_results:
+        if r.metadata and "degree" in r.metadata:
+            graph_degrees[r.doc_id] = r.metadata["degree"]
+
+    merged = rrf_merge(
+        [vector_results, kg_results, kw_results],
+        k=config.query.rrf_k,
+        query=query,
+        graph_degrees=graph_degrees if graph_degrees else None,
+    )
     print(f"RRF 병합: {len(merged)}개")
 
     # 4) LLM 응답 (fast=False만)
@@ -107,3 +118,24 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+
+def triple_query_sync(query: str, top_k: int = 10, fast: bool = False) -> QueryResult:
+    """동기 래퍼 — 백그라운드 스레드에서 안전하게 triple_query 실행.
+
+    MemoryProvider prefetch/sync_turn은 동기 컨텍스트에서 호출되므로
+    전용 이벤트 루프 대신 이 래퍼를 사용한다.
+    백그라운드 스레드에서 호출되므로 asyncio.run()이 안전하다.
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        # 이벤트 루프가 없음 → asyncio.run() 사용
+        return asyncio.run(triple_query(query, top_k=top_k, fast=fast))
+    else:
+        # 이미 이벤트 루프가 실행 중 (메인 스레드 등)
+        # 새 이벤트 루프를 별도로 실행
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(asyncio.run, triple_query(query, top_k=top_k, fast=fast))
+            return future.result(timeout=30.0)

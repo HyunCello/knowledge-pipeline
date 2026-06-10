@@ -65,7 +65,7 @@ async def run_notion_index():
     """
     global _log_file
     config = get_config()
-    WORKING_DIR = config.paths.lightrag_workspace
+    WORKING_DIR = config.paths.resolved("lightrag_workspace")
 
     # 로그 파일 설정
     _log_file = os.path.join(WORKING_DIR, "notion_index.log")

@@ -10,19 +10,21 @@ from . import logger
 def load_graph(graphml_path: str | Path | None = None) -> nx.Graph:
     """
     GraphML 그래프 로드
-    기본: lightrag_workspace/graph_chunk_entity_relation_clean2.graphml
+    기본: knowledge-pipeline/workspace/graph_chunk_entity_relation_clean.graphml
     """
     if graphml_path is None:
-        workspace = os.path.expanduser("~/.hermes/lightrag_workspace")
-        graphml_path = os.path.join(workspace, "graph_chunk_entity_relation_clean2.graphml")
+        workspace = os.path.expanduser("~/.hermes/knowledge-pipeline/workspace")
+        graphml_path = os.path.join(workspace, "graph_chunk_entity_relation_clean.graphml")
 
     graphml_path = Path(graphml_path).expanduser()
     if not graphml_path.exists():
-        # clean2 없으면 원본
-        original = graphml_path.parent / "graph_chunk_entity_relation.graphml"
-        if original.exists():
-            graphml_path = original
-        else:
+        # clean 없으면 원본으로 폴백
+        found = False
+        candidate = graphml_path.parent / "graph_chunk_entity_relation.graphml"
+        if candidate.exists():
+            graphml_path = candidate
+            found = True
+        if not found:
             raise FileNotFoundError(f"GraphML 파일 없음: {graphml_path}")
 
     G = nx.read_graphml(str(graphml_path))

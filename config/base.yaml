@@ -1,7 +1,7 @@
 # hyuncello-kg 공통 설정
 paths:
   vault: "~/Library/Mobile Documents/iCloud~md~obsidian/Documents/HyunCello/HyunCello_WIKI"
-  lightrag_workspace: "~/.hermes/lightrag_workspace"
+  lightrag_workspace: "~/.hermes/knowledge-pipeline/workspace"
   obsidian_e: "wiki/e"
   obsidian_moc: "wiki/_moc"
   obsidian_sources: "wiki/sources"

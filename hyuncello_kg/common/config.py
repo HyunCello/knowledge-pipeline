@@ -180,7 +180,7 @@ class QueryConfig:
     vector_weight: float = 1.0
     graph_weight: float = 1.0
     keyword_weight: float = 1.0
-    graph_hops: int = 2
+    graph_hops: int = 1
     max_context_tokens: int = 4000
 
 

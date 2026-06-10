@@ -1,108 +1,56 @@
-# KG²RAG 데이터 흐름 — RAG→KG, KG→RAG
+# 데이터 흐름
 
-## 핵심 질문: "둘 다 있어야 하나?"
+> Go 전환 후 현재 아키텍처 기준 (2026-06-11)
 
-**네, 둘 다 있어야 합니다.** 하지만 방향이 다릅니다.
+## 1. 인덱싱 흐름 (소스 → KG)
+
+### 직삽입 — Linear / Notion
+```
+API 조회 → Go ingest 서브커맨드 → DuckDB 노드/엣지 직삽입
+```
+- **Linear**: issues→노드, assignee/label→엣지 · confidence=0.90
+- **Notion**: 페이지→노드 · confidence=0.85
+
+### LLM 추출 — Slack / Obsidian
+```
+텍스트 → DualExtractor(MeCab → LLM 폴백) → 엔티티/관계 추출 → DuckDB 삽입
+```
+- **Slack**: confidence=0.65
+- **Obsidian**: confidence=0.80
+
+### sync_turn — 대화
+```
+Hermes 세션 텍스트 → extract 서브커맨드 → 엔티티 추출 → DuckDB 삽입
+```
+- confidence=0.70 (hermes)
+
+## 2. 검색 흐름 (쿼리 → 결과)
 
 ```
-                     ┌─────────────────────────────┐
-                     │      Raw 데이터 (MD 파일)      │
-                     │  wiki/ + wikidocs 책 2권      │
-                     │  + sources/{slack,linear,notion}│
-                     └──────────────┬──────────────┘
-                                    │
-                     ┌──────────────▼──────────────┐
-                     │   LightRAG 인덱싱 (RAG→KG)    │
-                     │                               │
-                     │   입력: MD 텍스트              │
-                     │   LLM(GLM-5.1-Instant)로      │
-                     │   트리플 추출:                 │
-                     │     (헤드, 관계, 테일)          │
-                     │                               │
-                     │   출력:                        │
-                     │   ① GraphML (노드+엣지)  ← KG  │
-                     │   ② VDB (청크 임베딩)   ← RAG  │
-                     │   ③ FTS5 (키워드 인덱스)← RAG  │
-                     └──────────────┬──────────────┘
-                                    │
-                 ┌──────────────────┼──────────────────┐
-                 │                  │                  │
-    ┌────────────▼────┐  ┌─────────▼────────┐  ┌──────▼──────────┐
-    │   KG (GraphML)  │  │ RAG (VDB+FTS5)   │  │  KV Store       │
-    │                 │  │                   │  │  (캐시/상태)     │
-    │ 2,391 노드      │  │ 696 청크 벡터     │  │ 201 문서 상태    │
-    │ 4,194 엣지      │  │ 3,553 엔티티 벡터 │  │                 │
-    │                 │  │ 69KB FTS5 인덱스  │  │                 │
-    └────────┬────────┘  └─────────┬────────┘  └─────────────────┘
-             │                     │
-             │    ┌────────────────┘
-             │    │
-    ┌────────▼────▼────────────────────────────────────────┐
-    │          쿼리 시간: KG→RAG (삼중 검색)                │
-    │                                                       │
-    │   질문 "SW2 팀이 뭐 해?"                             │
-    │       │                                               │
-    │       ├── vector_search: 쿼리 임베딩 → VDB 코사인     │
-    │       ├── graph_search: 키워드 → GraphML N-hop        │
-    │       └── keyword_search: 키워드 → FTS5 매칭          │
-    │               │                                       │
-    │       RRF 병합 (3개 순위 리스트)                       │
-    │               │                                       │
-    │       GLM-5.1 응답 생성                               │
-    └───────────────────────────────────────────────────────┘
+사용자 질문
+  → provider.py kg_search
+  → subprocess `hyuncello-kg query`
+  → QueryPipeline 3-way 병렬 실행:
+      graph_search   : 키워드 → 노드 매칭 → 1-hop 확장
+      vector_search  : 임베딩 유사도 검색
+      keyword_search : DuckDB LIKE 매칭
+  → RRF 병합 (graph=0.4, vector=0.4, keyword=0.2, k=60)
+  → 상위 N개 노드 + 관련 엣지 + 메타데이터
+  → JSON 반환 → provider.py 파싱
 ```
 
-## 방향별 설명
-
-### 1. RAG → KG (인덱싱 시간)
-
-**"문서를 넣으면 그래프가 나온다"**
-
-| 입력 | 처리 | 출력 |
-|------|------|------|
-| wiki/ 103개 MD | LightRAG 인덱싱 | GraphML (2,391 노드) |
-| wikidocs 책 2권 (split 174개) | LLM 트리플 추출 | VDB (696 청크 임베딩) |
-| sources/slack/ (예정) | 엔티티+관계 추출 | FTS5 (키워드 인덱스) |
-
-**요점**: LightRAG가 RAG(청킹+임베딩)와 KG(트리플 추출)를 **동시에** 만든다.
-이걸 "RAG→KG"라고 부르는 건 RAG의 청킹 결과에서 트리플을 추출하니까.
-
-### 2. KG → RAG (쿼리 시간)
-
-**"그래프를 활용해서 더 정확한 검색 결과를 얻는다"**
-
-| 검색 경로 | 데이터 | 방식 |
-|-----------|--------|------|
-| vector_search | VDB chunks | 쿼리 임베딩 ↔ 청크 코사인 |
-| graph_search | GraphML | 키워드 → 엔티티 매칭 → N-hop |
-| keyword_search | FTS5 | 키워드 정확 매칭 |
-
-**요점**: KG 구조(노드-엣지 관계)를 활용하면 단순 벡터 검색보다
-관련 엔티티를 더 넓게 찾을 수 있다. "SW2" 검색 → 2-hop → 팀원/프로젝트/이슈 발견.
-
-## 두 방향이 같이 있어야 하는 이유
+## 3. 프리페치 흐름 (세션 시작)
 
 ```
-RAG → KG: 데이터가 들어올 때 그래프를 만든다 (인덱싱)
-KG → RAG: 질문이 들어올 때 그래프를 활용한다 (검색)
+Hermes on_turn_start
+  → provider.py queue_prefetch()
+  → 질문 텍스트 → Go query 서브커맨드 실행
+  → 결과 → system_prompt_block()에 KG 컨텍스트 주입
+  → 이후 턴에서 자동 참조
 ```
 
-둘 다 같은 LightRAG 워크스페이스를 공유:
-- `graph_chunk_entity_relation.graphml` — KG
-- `vdb_chunks.json` — RAG (벡터)
-- `fts5_index.db` — RAG (키워드)
-- `kv_store_*.json` — 메타데이터
-
-## Obsidian은 어디에 있나?
-
-Obsidian은 **KG의 시각적 뷰**다. KG 그래프 전체를 볼 수는 없으니까
-사람이 읽을 수 있는 형태로 degree ≥ 3 노드만 MD로 만든 것.
+## 4. cron 흐름 (정기 동기화)
 
 ```
-KG (2,391개) → filter degree≥3 → Obsidian e/ (586개)
-                                → MOC 허브 (5개)
-KG (1,805개 leaf) → Obsidian에 파일 없음, GraphML에만 존재
+09:10  Linear → KG 직삽입 → Obsidian 스냅샷
 ```
-
-Obsidian에서 검색하면 KG 결과를 보는 거고,
-triple_query.py로 검색하면 KG + RAG 결과를 같이 보는 거다.

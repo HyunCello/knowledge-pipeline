@@ -179,8 +179,6 @@ class _Handler(BaseHTTPRequestHandler):
             sys.stderr.write(f"[mecab-server] send error: {e}\n")
 
     def do_GET(self) -> None:
-        if _watcher:
-            _watcher.touch()
         if self.path == "/health":
             self._send_json(200, _engine.health())
         else:

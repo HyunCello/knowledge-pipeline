@@ -107,15 +107,18 @@ Query
 |---|---|---|
 | Linear | 직삽입 | 0.90 |
 | Notion | 직삽입 | 0.85 |
-| Obsidian | LLM 추출 | 0.80 |
-| Slack | LLM 추출 | 0.65 |
+| Slack | LLM triple 추출 | 0.65 |
+| Inbox | 타입별 (직삽입 or LLM) | 0.50~0.90 |
+| alembic (대화) | LLM 추출 | 0.70 |
 
 - **KG** = Source of Truth
-- **Obsidian** = Viewer + raw drop zone (비편집)
+- **Obsidian** = 출력 전용 (시각화 뷰어). 소스(입력)로 사용하지 않음
+- **VDB** = KG와 동등한 1차 검색 파트너 (보조가 아님)
+- **Inbox** = 외부 raw 데이터 수신구 (Telegram / iOS Shortcut / Slack #inbox)
 
 ### Provenance 필드
 
-- `origin` — 데이터 소스 (linear, notion, slack, obsidian)
+- `origin` — 데이터 소스 (linear, notion, slack, inbox, hermes)
 - `source_uri` — 원본 식별자
 - `confidence` — 신뢰도 (0~1)
 - `rank` — 소스 내 순위
@@ -127,5 +130,5 @@ Query
 - **Go 단일 바이너리**: Python 60파일/12,905줄 → Go 단일 빌드 산출물. 배포·실행 단순화
 - **DuckDB 영속화**: ACID + WAL 보장. GraphML 대비 8배 빠른 쿼리. JSON native 지원
 - **DualExtractor 전략**: MeCab 휴리스틱 우선 → 실패 시 LLM 폴백. 속도와 품질 밸런스
-- **RRF 가중치**: graph=vector > keyword. 키워드는 보조 신호로만 활용
+- **RRF 가중치**: graph=vector=0.4 > keyword=0.2. Graph(구조)와 VDB(의미)는 동등한 1차 신호. 키워드는 보조 신호
 - **keyword_search DuckDB LIKE 우회**: FTS5 한글 토크나이저 한계로 DuckDB LIKE 사용. 정밀도는 낮으나 안정성 확보

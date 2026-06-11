@@ -20,6 +20,7 @@ func initGraphSchema(t *testing.T, store *DuckDBGraphStore) {
 			source       VARCHAR DEFAULT 'unknown',
 			category     VARCHAR DEFAULT 'unstructured',
 			confidence   DOUBLE DEFAULT 0.5,
+			rank         INTEGER DEFAULT 0,
 			created_by   VARCHAR DEFAULT 'llm_extract',
 			source_uri   VARCHAR,
 			valid_from   VARCHAR,
@@ -34,24 +35,27 @@ func initGraphSchema(t *testing.T, store *DuckDBGraphStore) {
 	}
 
 	// Column order matches the INSERT in duckdb_graph.go:
-	// id, source_id, target_id, relation, description, weight, source, category, confidence,
-	// source_uri, created_by, provenance, valid_from, valid_to
+	// id, source_id, target_id, relation, description, weight, source, category, confidence, rank,
+	// source_uri, created_by, provenance, valid_from, valid_to, conflict_resolution, competing
 	_, err = store.DB().Exec(`
 		CREATE TABLE IF NOT EXISTS edges (
-			id           VARCHAR PRIMARY KEY,
-			source_id    VARCHAR,
-			target_id    VARCHAR,
-			relation     VARCHAR,
-			description  VARCHAR,
-			weight       DOUBLE DEFAULT 1.0,
-			source       VARCHAR DEFAULT 'unknown',
-			category     VARCHAR DEFAULT 'unstructured',
-			confidence   DOUBLE DEFAULT 0.5,
-			source_uri   VARCHAR,
-			created_by   VARCHAR DEFAULT 'llm_extract',
-			provenance   JSON,
-			valid_from   VARCHAR,
-			valid_to     VARCHAR
+			id                  VARCHAR PRIMARY KEY,
+			source_id           VARCHAR,
+			target_id           VARCHAR,
+			relation            VARCHAR,
+			description         VARCHAR,
+			weight              DOUBLE DEFAULT 1.0,
+			source              VARCHAR DEFAULT 'unknown',
+			category            VARCHAR DEFAULT 'unstructured',
+			confidence          DOUBLE DEFAULT 0.5,
+			rank                INTEGER DEFAULT 0,
+			source_uri          VARCHAR,
+			created_by          VARCHAR DEFAULT 'llm_extract',
+			provenance          JSON,
+			valid_from          VARCHAR,
+			valid_to            VARCHAR,
+			conflict_resolution VARCHAR,
+			competing           JSON
 		)
 	`)
 	if err != nil {
@@ -82,7 +86,7 @@ func testNode(id, entityType, description, source string) *model.Node {
 		EntityType:  entityType,
 		Description: description,
 		Source:      source,
-		Aliases:     []string{},   // non-nil to avoid "null" JSON marshaling
+		Aliases:     []string{},    // non-nil to avoid "null" JSON marshaling
 		Provenance:  `{"src":"test"}`, // valid JSON for JSON column
 	}
 }
@@ -104,6 +108,7 @@ func TestDuckDBGraphStore_CreateAndGetNode(t *testing.T) {
 	node := testNode("node-1", "Person", "Test person", "test")
 	node.Category = "structured"
 	node.Confidence = 0.9
+	node.Rank = 1
 	node.CreatedBy = "tester"
 	node.SourceURI = "https://example.com"
 	node.Aliases = []string{"Alice", "A"}
@@ -136,6 +141,9 @@ func TestDuckDBGraphStore_CreateAndGetNode(t *testing.T) {
 	}
 	if got.Confidence != 0.9 {
 		t.Errorf("Confidence = %f, want %f", got.Confidence, 0.9)
+	}
+	if got.Rank != 1 {
+		t.Errorf("Rank = %d, want %d", got.Rank, 1)
 	}
 	if len(got.Aliases) != 2 {
 		t.Errorf("Aliases length = %d, want 2", len(got.Aliases))
@@ -192,6 +200,7 @@ func TestDuckDBGraphStore_CreateAndGetEdge(t *testing.T) {
 	edge.Source = "test"
 	edge.Category = "structured"
 	edge.Confidence = 0.8
+	edge.Rank = 1
 
 	created, err := store.UpsertEdge(edge)
 	if err != nil {

@@ -7,14 +7,17 @@ import (
 func TestKeywordSearch_Basic(t *testing.T) {
 	gs := newTestGraphStore(t)
 
-	// Create vdb table and insert test data
+	// Create vdb table with the actual schema
 	_, err := gs.DB().Exec(`
 		CREATE TABLE IF NOT EXISTS vdb (
-			chunk_id  VARCHAR PRIMARY KEY,
-			embedding FLOAT[1024],
-			metadata  VARCHAR,
-			source    VARCHAR,
-			content   VARCHAR
+			chunk_id        VARCHAR PRIMARY KEY,
+			source_node_id  VARCHAR,
+			source          VARCHAR,
+			content         TEXT,
+			embedding       FLOAT[1024],
+			created_at      BIGINT,
+			doc_id          VARCHAR,
+			chunk_index     INTEGER
 		)
 	`)
 	if err != nil {
@@ -23,10 +26,10 @@ func TestKeywordSearch_Basic(t *testing.T) {
 
 	// Insert test chunks
 	_, err = gs.DB().Exec(`
-		INSERT INTO vdb (chunk_id, metadata, source, content) VALUES
-		('chunk-1', '{"page":1}', 'doc-a', 'Autonomous robots can clean floors efficiently'),
-		('chunk-2', '{"page":2}', 'doc-a', 'Machine learning improves over time with data'),
-		('chunk-3', '{"page":3}', 'doc-b', 'The weather is sunny today')
+		INSERT INTO vdb (chunk_id, source_node_id, source, content, created_at, doc_id, chunk_index) VALUES
+		('chunk-1', 'node-1', 'doc-a', 'Autonomous robots can clean floors efficiently', 100, 'doc-a', 0),
+		('chunk-2', 'node-2', 'doc-a', 'Machine learning improves over time with data', 101, 'doc-a', 1),
+		('chunk-3', 'node-3', 'doc-b', 'The weather is sunny today', 102, 'doc-b', 0)
 	`)
 	if err != nil {
 		t.Fatalf("insert vdb data: %v", err)
@@ -60,14 +63,17 @@ func TestKeywordSearch_Basic(t *testing.T) {
 func TestKeywordSearch_NoResult(t *testing.T) {
 	gs := newTestGraphStore(t)
 
-	// Create vdb table
+	// Create vdb table with the actual schema
 	_, err := gs.DB().Exec(`
 		CREATE TABLE IF NOT EXISTS vdb (
-			chunk_id  VARCHAR PRIMARY KEY,
-			embedding FLOAT[1024],
-			metadata  VARCHAR,
-			source    VARCHAR,
-			content   VARCHAR
+			chunk_id        VARCHAR PRIMARY KEY,
+			source_node_id  VARCHAR,
+			source          VARCHAR,
+			content         TEXT,
+			embedding       FLOAT[1024],
+			created_at      BIGINT,
+			doc_id          VARCHAR,
+			chunk_index     INTEGER
 		)
 	`)
 	if err != nil {
@@ -76,8 +82,8 @@ func TestKeywordSearch_NoResult(t *testing.T) {
 
 	// Insert data that won't match
 	_, err = gs.DB().Exec(`
-		INSERT INTO vdb (chunk_id, metadata, source, content) VALUES
-		('chunk-x', '{}', 'doc-z', 'Completely unrelated content about cooking')
+		INSERT INTO vdb (chunk_id, source_node_id, source, content, created_at, doc_id, chunk_index) VALUES
+		('chunk-x', 'node-x', 'doc-z', 'Completely unrelated content about cooking', 200, 'doc-z', 0)
 	`)
 	if err != nil {
 		t.Fatalf("insert vdb data: %v", err)

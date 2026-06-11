@@ -10,10 +10,10 @@ import (
 
 // Config holds all application configuration.
 type Config struct {
-	DBPath       string       `yaml:"db_path"`
-	Embedding    EmbeddingCfg `yaml:"embedding"`
-	Server       ServerCfg    `yaml:"server"`
-	NER          NERCfg       `yaml:"ner"`
+	DBPath    string       `yaml:"db_path"`
+	Embedding EmbeddingCfg `yaml:"embedding"`
+	Server    ServerCfg    `yaml:"server"`
+	NER       NERCfg       `yaml:"ner"`
 }
 
 // EmbeddingCfg configures the embedding API endpoint.
@@ -37,12 +37,13 @@ type NERCfg struct {
 
 // Default workspace paths
 const (
-	DefaultDBRelPath    = "~/.hermes/plugins/hyuncello_kg/workspace/duckdb_kg.duckdb"
-	DefaultEmbedAPI    = "http://localhost:11434/v1"
-	DefaultEmbedModel  = "bge-m3"
-	DefaultDimension   = 1024
-	DefaultNERGlinerURL = "http://localhost:9999"
-	DefaultNERKiwiURL   = "http://localhost:9998"
+	DefaultDBRelPath          = "~/.hermes/plugins/hyuncello_kg/workspace/duckdb_kg.duckdb"
+	DefaultEmbedAPI           = "https://llm.arobot4all.dev/v1"
+	DefaultEmbedModel         = "KURE-v1"
+	DefaultDimension          = 1024
+	DefaultNERGlinerURL       = "http://localhost:9999"
+	DefaultNERKiwiURL         = "http://localhost:9998"
+	DefaultObsidianVaultPath  = "~/Library/Mobile Documents/iCloud~md~obsidian/Documents/HyunCello/HyunCello_WIKI/"
 )
 
 // Load reads configuration from YAML file and environment variables.

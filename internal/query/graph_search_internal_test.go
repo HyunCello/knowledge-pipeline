@@ -20,6 +20,7 @@ func initTestSchema(t *testing.T, gs *store.DuckDBGraphStore) {
 			source       VARCHAR DEFAULT 'unknown',
 			category     VARCHAR DEFAULT 'unstructured',
 			confidence   DOUBLE DEFAULT 0.5,
+			rank         INTEGER DEFAULT 0,
 			created_by   VARCHAR DEFAULT 'llm_extract',
 			source_uri   VARCHAR,
 			valid_from   VARCHAR,
@@ -35,20 +36,23 @@ func initTestSchema(t *testing.T, gs *store.DuckDBGraphStore) {
 
 	_, err = gs.DB().Exec(`
 		CREATE TABLE IF NOT EXISTS edges (
-			id           VARCHAR PRIMARY KEY,
-			source_id    VARCHAR,
-			target_id    VARCHAR,
-			relation     VARCHAR,
-			description  VARCHAR,
-			weight       DOUBLE DEFAULT 1.0,
-			source       VARCHAR DEFAULT 'unknown',
-			category     VARCHAR DEFAULT 'unstructured',
-			confidence   DOUBLE DEFAULT 0.5,
-			source_uri   VARCHAR,
-			created_by   VARCHAR DEFAULT 'llm_extract',
-			provenance   JSON,
-			valid_from   VARCHAR,
-			valid_to     VARCHAR
+			id                  VARCHAR PRIMARY KEY,
+			source_id           VARCHAR,
+			target_id           VARCHAR,
+			relation            VARCHAR,
+			description         VARCHAR,
+			weight              DOUBLE DEFAULT 1.0,
+			source              VARCHAR DEFAULT 'unknown',
+			category            VARCHAR DEFAULT 'unstructured',
+			confidence          DOUBLE DEFAULT 0.5,
+			rank                INTEGER DEFAULT 0,
+			source_uri          VARCHAR,
+			created_by          VARCHAR DEFAULT 'llm_extract',
+			provenance          JSON,
+			valid_from          VARCHAR,
+			valid_to            VARCHAR,
+			conflict_resolution VARCHAR,
+			competing           JSON
 		)
 	`)
 	if err != nil {

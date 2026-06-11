@@ -375,7 +375,7 @@ Results are printed as JSON to stdout when --json is set.`,
 	}
 	alembicCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
 
-	rootCmd.AddCommand(versionCmd, queryCmd, statsCmd, hopCmd, getNodeCmd, extractCmd, ingestCmd, alembicCmd)
+	rootCmd.AddCommand(versionCmd, queryCmd, statsCmd, hopCmd, getNodeCmd, extractCmd, ingestCmd, alembicCmd, newReindexCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)

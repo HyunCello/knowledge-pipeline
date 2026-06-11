@@ -241,8 +241,6 @@ class _Handler(BaseHTTPRequestHandler):
             logging.getLogger("gliner_server").warning("Failed to send response: %s", e)
 
     def do_GET(self) -> None:
-        if _watcher:
-            _watcher.touch()
         if self.path == "/health":
             self._send_json(200, _pool.health())
         else:

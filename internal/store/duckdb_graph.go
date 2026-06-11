@@ -28,9 +28,18 @@ func NewDuckDBGraphStore(dbPath string) (*DuckDBGraphStore, error) {
 	return &DuckDBGraphStore{db: db}, nil
 }
 
+// jsonOrNull returns the string as-is if non-empty, or nil if empty.
+// DuckDB JSON columns reject empty strings, so nil must be used for absent values.
+func jsonOrNull(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
 // GetNode retrieves a node by id.
 func (s *DuckDBGraphStore) GetNode(id string) (*model.Node, error) {
-	query := `SELECT id, type, description, source, category, confidence,
+	query := `SELECT id, type, description, source, category, confidence, rank,
 		created_by, source_uri, valid_from, valid_to, provenance::VARCHAR, aliases::VARCHAR, merge_count
 		FROM nodes WHERE id = $1`
 	row := s.db.QueryRow(query, id)
@@ -46,24 +55,24 @@ func (s *DuckDBGraphStore) InsertNode(n *model.Node) error {
 	aliasesJSON, _ := json.Marshal(n.Aliases)
 
 	_, err := s.db.Exec(`INSERT INTO nodes (id, type, description, source, category,
-		confidence, created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 		n.NodeID, n.EntityType, n.Description, n.Source, n.Category,
-		n.Confidence, n.CreatedBy, n.SourceURI,
-		n.ValidFrom, n.ValidTo, n.Provenance, string(aliasesJSON), n.MergeCount)
+		n.Confidence, n.Rank, n.CreatedBy, n.SourceURI,
+		n.ValidFrom, n.ValidTo, jsonOrNull(n.Provenance), string(aliasesJSON), n.MergeCount)
 	return err
 }
 
 // InsertEdge inserts a new edge. Fails if duplicate.
 func (s *DuckDBGraphStore) InsertEdge(e *model.Edge) error {
 	_, err := s.db.Exec(`INSERT INTO edges (id, source_id, target_id, relation, description,
-		weight, source, category, confidence, source_uri, created_by, provenance,
-		valid_from, valid_to)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+		weight, source, category, confidence, rank, source_uri, created_by, provenance,
+		valid_from, valid_to, conflict_resolution, competing)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
 		e.EdgeID, e.SourceID, e.TargetID, e.Relation, e.Description,
-		e.Weight, e.Source, e.Category, e.Confidence,
-		e.SourceURI, e.CreatedBy, e.Provenance,
-		e.ValidFrom, e.ValidTo)
+		e.Weight, e.Source, e.Category, e.Confidence, e.Rank,
+		e.SourceURI, e.CreatedBy, jsonOrNull(e.Provenance),
+		e.ValidFrom, e.ValidTo, e.ConflictResolution, jsonOrNull(e.Competing))
 	return err
 }
 
@@ -78,12 +87,12 @@ func (s *DuckDBGraphStore) UpsertNode(n *model.Node) (bool, error) {
 	}
 	// On conflict, update
 	_, err = s.db.Exec(`UPDATE nodes SET type=$2, description=$3, source=$4, category=$5,
-		confidence=$6, created_by=$7, source_uri=$8, valid_from=$9,
-		valid_to=$10, provenance=$11, aliases=$12, merge_count=$13
+		confidence=$6, rank=$7, created_by=$8, source_uri=$9, valid_from=$10,
+		valid_to=$11, provenance=$12, aliases=$13, merge_count=$14
 		WHERE id = $1`,
 		n.NodeID, n.EntityType, n.Description, n.Source, n.Category,
-		n.Confidence, n.CreatedBy, n.SourceURI,
-		n.ValidFrom, n.ValidTo, n.Provenance, string(aliasesJSON), n.MergeCount)
+		n.Confidence, n.Rank, n.CreatedBy, n.SourceURI,
+		n.ValidFrom, n.ValidTo, jsonOrNull(n.Provenance), string(aliasesJSON), n.MergeCount)
 	if err != nil {
 		return false, err
 	}
@@ -97,13 +106,14 @@ func (s *DuckDBGraphStore) UpsertEdge(e *model.Edge) (bool, error) {
 		return true, nil
 	}
 	_, err = s.db.Exec(`UPDATE edges SET source_id=$2, target_id=$3, relation=$4, description=$5,
-		weight=$6, source=$7, category=$8, confidence=$9, source_uri=$10,
-		created_by=$11, provenance=$12, valid_from=$13, valid_to=$14
+		weight=$6, source=$7, category=$8, confidence=$9, rank=$10, source_uri=$11,
+		created_by=$12, provenance=$13, valid_from=$14, valid_to=$15,
+		conflict_resolution=$16, competing=$17
 		WHERE id = $1`,
 		e.EdgeID, e.SourceID, e.TargetID, e.Relation, e.Description,
-		e.Weight, e.Source, e.Category, e.Confidence,
-		e.SourceURI, e.CreatedBy, e.Provenance,
-		e.ValidFrom, e.ValidTo)
+		e.Weight, e.Source, e.Category, e.Confidence, e.Rank,
+		e.SourceURI, e.CreatedBy, jsonOrNull(e.Provenance),
+		e.ValidFrom, e.ValidTo, e.ConflictResolution, jsonOrNull(e.Competing))
 	if err != nil {
 		return false, err
 	}
@@ -119,8 +129,8 @@ func (s *DuckDBGraphStore) BulkInsertNodes(nodes []model.Node) (int, error) {
 	defer tx.Rollback()
 
 	stmt, err := tx.Prepare(`INSERT INTO nodes (id, type, description, source, category,
-		confidence, created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`)
+		confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`)
 	if err != nil {
 		return 0, err
 	}
@@ -130,8 +140,8 @@ func (s *DuckDBGraphStore) BulkInsertNodes(nodes []model.Node) (int, error) {
 	for _, n := range nodes {
 		aliasesJSON, _ := json.Marshal(n.Aliases)
 		_, err := stmt.Exec(n.NodeID, n.EntityType, n.Description, n.Source, n.Category,
-			n.Confidence, n.CreatedBy, n.SourceURI,
-			n.ValidFrom, n.ValidTo, n.Provenance, string(aliasesJSON), n.MergeCount)
+			n.Confidence, n.Rank, n.CreatedBy, n.SourceURI,
+			n.ValidFrom, n.ValidTo, jsonOrNull(n.Provenance), string(aliasesJSON), n.MergeCount)
 		if err == nil {
 			inserted++
 		}
@@ -148,9 +158,9 @@ func (s *DuckDBGraphStore) BulkInsertEdges(edges []model.Edge) (int, error) {
 	defer tx.Rollback()
 
 	stmt, err := tx.Prepare(`INSERT INTO edges (id, source_id, target_id, relation, description,
-		weight, source, category, confidence, source_uri, created_by, provenance,
-		valid_from, valid_to)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`)
+		weight, source, category, confidence, rank, source_uri, created_by, provenance,
+		valid_from, valid_to, conflict_resolution, competing)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`)
 	if err != nil {
 		return 0, err
 	}
@@ -159,9 +169,9 @@ func (s *DuckDBGraphStore) BulkInsertEdges(edges []model.Edge) (int, error) {
 	inserted := 0
 	for _, e := range edges {
 		_, err := stmt.Exec(e.EdgeID, e.SourceID, e.TargetID, e.Relation, e.Description,
-			e.Weight, e.Source, e.Category, e.Confidence,
-			e.SourceURI, e.CreatedBy, e.Provenance,
-			e.ValidFrom, e.ValidTo)
+			e.Weight, e.Source, e.Category, e.Confidence, e.Rank,
+			e.SourceURI, e.CreatedBy, jsonOrNull(e.Provenance),
+			e.ValidFrom, e.ValidTo, e.ConflictResolution, jsonOrNull(e.Competing))
 		if err == nil {
 			inserted++
 		}
@@ -292,7 +302,7 @@ func scanNode(row *sql.Row) (*model.Node, error) {
 
 	err := row.Scan(
 		&n.NodeID, &n.EntityType, &n.Description, &n.Source, &n.Category,
-		&n.Confidence, &n.CreatedBy, &n.SourceURI,
+		&n.Confidence, &n.Rank, &n.CreatedBy, &n.SourceURI,
 		&n.ValidFrom, &n.ValidTo, &n.Provenance, &aliasesJSON, &n.MergeCount,
 	)
 	if err != nil {

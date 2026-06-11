@@ -1,9 +1,17 @@
 package model
 
 // Chunk represents a vector database record (vdb table).
+// Matches the DuckDB vdb table schema:
+//   chunk_id (VARCHAR, PK), source_node_id (VARCHAR), source (VARCHAR),
+//   content (TEXT), embedding FLOAT[1024], created_at (BIGINT),
+//   doc_id (VARCHAR), chunk_index (INTEGER)
 type Chunk struct {
-	ChunkID   string    `json:"chunk_id"`
-	Embedding []float32 `json:"embedding,omitempty"`
-	Metadata  string    `json:"metadata"` // JSON string stored as-is
-	Source    string    `json:"source"`
+	ChunkID       string    `json:"chunk_id"`
+	SourceNodeID  string    `json:"source_node_id"`
+	Source        string    `json:"source"`
+	Content       string    `json:"content"`
+	Embedding     []float32 `json:"embedding,omitempty"`
+	CreatedAt     int64     `json:"created_at"`
+	DocID         string    `json:"doc_id"`
+	ChunkIndex    int       `json:"chunk_index"`
 }

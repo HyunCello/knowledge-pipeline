@@ -1,6 +1,6 @@
 # 데이터 흐름
 
-> Updated: 2026-06-11 (v2 — Inbox 추가, Obsidian 소스 제거, VDB 동등 파트너로 재정의)
+> Updated: 2026-06-12 (v3 — T1/T3/T4 완료 반영, 실제 실행 결과 추가)
 
 ## 0. 아키텍처 원칙
 
@@ -30,7 +30,11 @@ API 조회 → Go ingest 서브커맨드 → DuckDB 노드/엣지 직삽입
 ```
 
 - **Linear**: issues→노드, assignee/label/project→엣지 · confidence=0.90
+  - ✅ 실제 결과: 125 issues, 16 projects, 7 users → 144 nodes, 374 edges (2026-06-12)
+  - 알려진 이슈: ~15개 노드 NULL 바인딩 에러로 누락
 - **Notion**: 페이지→노드 · confidence=0.85
+  - ✅ 실제 결과: 69페이지 → 71 nodes, 69 edges (2026-06-12)
+  - Notion API 버전 `2022-06-28` 고정 필요 (`2025-09-03` POST /query 400)
 - 구조화 데이터이므로 LLM 추출 불필요. 스키마 매핑만으로 KG 구성
 
 ### 1-B. LLM triple 추출 — Slack
@@ -102,12 +106,12 @@ DuckDB vdb 테이블 (chunk_id, source_node_id, source, content, embedding, doc_
 
 | 소스 | chunks | 비고 |
 |------|--------|------|
-| Obsidian | 745 (56.5%) | **소스에서 제거 예정** |
-| Slack | 229 (17.4%) | 유지 |
-| Linear | 218 (16.5%) | 유지 |
-| Notion | 127 (9.6%) | 유지 |
+| Obsidian | 745 (56.5%) | **소스에서 제거 완료** (T1) |
+| Slack | 229 (17.4%) | T5 완료 후 KG→VDB 파생으로 재구축 |
+| Linear | 218 (16.5%) | T3 완료, KG에 144 nodes 반영됨 |
+| Notion | 127 (9.6%) | T4 완료, KG에 71 nodes 반영됨 |
 
-→ 재구축 후 Obsidian chunks 제거, Linear/Notion/Slack → KG → VDB 파생으로 재구성
+→ T2에서 전부 TRUNCATE 후 KG→VDB 파생으로 재구성 (T3~T5 완료 후 실행)
 
 ---
 

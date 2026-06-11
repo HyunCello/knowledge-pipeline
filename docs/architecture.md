@@ -1,6 +1,6 @@
 # hyuncello_kg Architecture
 
-> Updated: 2026-06-11
+> Updated: 2026-06-12
 
 ## 1. 시스템 개요
 
@@ -27,15 +27,35 @@ provider.py → JSON 파싱 → Hermes 반환
 
 ```
 hyuncello_kg/
-├── cmd/hyuncello-kg/main.go     ← Cobra CLI 진입점 (8 서브커맨드)
+├── cmd/hyuncello-kg/           ← Cobra CLI 진입점
+│   ├── main.go                 ← 루트 + 8 서브커맨드
+│   └── ingest.go               ← ingest 서브커맨드 (linear, notion, slack 분기)
 ├── internal/
-│   ├── model/                   ← Node, Edge, Chunk, Result 구조체
-│   ├── store/                   ← GraphStore/VectorStore 인터페이스 + DuckDB 구현
-│   ├── query/                   ← QueryPipeline (3-way 병렬 + RRF)
-│   └── extract/                 ← DualExtractor (MeCab + LLM)
-├── config/config.go             ← 설정
-├── go.mod, go.sum               ← github.com/hyuncello/kg, Go 1.26.4
-└── bin/hyuncello-kg             ← 빌드 산출물 (0.1.0)
+│   ├── model/                  ← Node, Edge, Chunk, Result 구조체
+│   ├── store/                  ← GraphStore/VectorStore 인터페이스 + DuckDB 구현
+│   │   └── duckdb_graph.go     ← ensureSchema() 자동생성 추가
+│   ├── query/                  ← QueryPipeline (3-way 병렬 + RRF)
+│   ├── extract/                ← DualExtractor → PipelineExtractor (MeCab + Kiwi + GLiNER + LLM)
+│   │   ├── pipeline.go         ← 3-tier NER 파이프라인
+│   │   ├── gliner.go           ← GLiNER 제로샷 (포트 9999)
+│   │   ├── kiwi.go             ← Kiwi 형태소 (포트 9998)
+│   │   ├── mecab.go            ← MeCab (포트 9997)
+│   │   ├── llm_extract.go      ← LLM triple 추출
+│   │   ├── dual.go             ← DualExtractor 래퍼
+│   │   └── lazy_start.go       ← NER 서버 idle 관리 (10분 타임아웃)
+│   └── ingest/                 ← 소스별 ingest 파이프라인
+│       ├── linear_client.go    ← Linear GraphQL 클라이언트
+│       ├── linear_mapper.go    ← Linear→KG 매핑 (결정론적 UUID v5)
+│       ├── linear_ingest.go    ← Linear 전체 파이프라인
+│       ├── notion_client.go    ← Notion REST API 클라이언트 (v2022-06-28)
+│       ├── notion_mapper.go    ← Notion→KG 매핑
+│       ├── notion_ingest.go    ← Notion 전체 파이프라인
+│       └── (slack_*.go)        ← TODO: T5
+├── ner/                        ← Python NER 서버 (uv 환경)
+├── config/config.go            ← 설정
+├── config/base.yaml            ← 런타임 설정 (DB 경로, 임베딩 API 등)
+├── go.mod, go.sum              ← github.com/hyuncello/kg, Go 1.26.4
+└── bin/hyuncello-kg            ← 빌드 산출물 (0.1.0)
 ```
 
 **8 서브커맨드**: search, insert, factcheck, sync, ingest, refine, export, stats
@@ -103,32 +123,47 @@ Query
 
 ### 소스별 진입 방식
 
-| 소스 | 진입 | confidence |
-|---|---|---|
-| Linear | 직삽입 | 0.90 |
-| Notion | 직삽입 | 0.85 |
-| Slack | LLM triple 추출 | 0.65 |
-| Inbox | 타입별 (직삽입 or LLM) | 0.50~0.90 |
-| alembic (대화) | LLM 추출 | 0.70 |
+| 소스 | 진입 | confidence | 상태 |
+|---|---|---|---|
+| Linear | 직삽입 (Go ingest) | 0.90 | ✅ 144 nodes / 374 edges |
+| Notion | 직삽입 (Go ingest) | 0.85 | ✅ 71 nodes / 69 edges |
+| Slack | LLM triple 추출 | 0.65 | ⏳ TODO (T5) |
+| Inbox | 타입별 (직삽입 or LLM) | 0.50~0.90 | ⏳ TODO (T6) |
+| alembic (대화) | LLM 추출 | 0.70 | ⏳ TODO (T7) |
 
 - **KG** = Source of Truth
 - **Obsidian** = 출력 전용 (시각화 뷰어). 소스(입력)로 사용하지 않음
 - **VDB** = KG와 동등한 1차 검색 파트너 (보조가 아님)
 - **Inbox** = 외부 raw 데이터 수신구 (Telegram / iOS Shortcut / Slack #inbox)
 
+### KG 현황 (신규 DuckDB, 2026-06-12)
+
+- **Linear**: 144 nodes (7 users, 16 projects, ~121 issues), 374 edges
+- **Notion**: 71 nodes (69 pages + 2 DB), 69 edges
+- **Slack**: 미인덱싱 (T5 대기)
+- **총계**: 215 nodes / 443 edges (ingest 완료분)
+
+### 알려진 이슈
+
+- **Linear NULL 바인딩**: 일부 노드에서 `could not bind parameter` 에러 (약 15개 노드 누락)
+- **Notion API 버전**: `2025-09-03`에서 POST /query 400 → `2022-06-28` 고정
+
 ### Provenance 필드
 
 - `origin` — 데이터 소스 (linear, notion, slack, inbox, hermes)
 - `source_uri` — 원본 식별자
 - `confidence` — 신뢰도 (0~1)
-- `rank` — 소스 내 순위
+- `rank` — 소스 내 순위 (preferred/normal/deprecated)
 - `valid_from` / `valid_to` — 시간 유효 범위
-- `created_by` — 생성 주체
+- `created_by` — 생성 주체 (system/llm_extract/sync_turn/manual)
 
 ## 7. 설계 결정
 
 - **Go 단일 바이너리**: Python 60파일/12,905줄 → Go 단일 빌드 산출물. 배포·실행 단순화
 - **DuckDB 영속화**: ACID + WAL 보장. GraphML 대비 8배 빠른 쿼리. JSON native 지원
-- **DualExtractor 전략**: MeCab 휴리스틱 우선 → 실패 시 LLM 폴백. 속도와 품질 밸런스
+- **ensureSchema() 자동생성**: NewDuckDBGraphStore 오픈 시 nodes/edges/vdb 테이블 자동 CREATE TABLE IF NOT EXISTS
+- **3-tier NER 파이프라인**: GLiNER(제로샷) → Kiwi(형태소) → MeCab(보조). 3엔진 대칭 (CLI+Server). idle 10분 자동 종료
 - **RRF 가중치**: graph=vector=0.4 > keyword=0.2. Graph(구조)와 VDB(의미)는 동등한 1차 신호. 키워드는 보조 신호
 - **keyword_search DuckDB LIKE 우회**: FTS5 한글 토크나이저 한계로 DuckDB LIKE 사용. 정밀도는 낮으나 안정성 확보
+- **Ingest 패턴**: GraphQL/REST 클라이언트 + 매핑 + 결정론적 UUID v5 + upsert
+- **소스별 차등 진입**: Linear/Notion→직삽입(구조화), Slack→LLM triple(자유텍스트)

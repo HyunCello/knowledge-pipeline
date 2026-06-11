@@ -1,22 +1,7 @@
 # 데이터 파이프라인 태스크
 
-> Updated: 2026-06-11 — data-flow.md v2 기준 갭 분석에서 도출
-
----
-
-## T1. 🔴 Obsidian 소스 코드 제거
-
-**목표**: Obsidian을 입력 소스에서 완전 제거, 출력(시각화) 전용으로 명확화
-
-**작업**:
-- [ ] `internal/reindex/obsidian.go` 삭제 (114줄)
-- [ ] `cmd/hyuncello-kg/reindex.go`에서 obsidian 분기 제거 (case "obsidian", validSources, sourceList)
-- [ ] `config/config.go`에서 `DefaultObsidianVaultPath` 상수 제거
-- [ ] `config.yaml`에서 `paths.vault` 제거 (obsidian 출력 경로는 유지: obsidian_e, obsidian_moc 등)
-- [ ] Go 전체 `grep "obsidian"` 15개 참조 정리
-- [ ] `README.md` 업데이트 (Obsidian=출력 전용 명시)
-
-**검증**: `grep -rn "obsidian" --include="*.go"` → 소스로서의 참조 0건
+> Updated: 2026-06-12
+> 완료된 작업 상세: `3_done/` 디렉토리 참조
 
 ---
 
@@ -26,47 +11,15 @@
 
 **작업**:
 - [ ] DuckDB vdb 테이블 TRUNCATE (1,319개 레거시 청크 전부 삭제)
-- [ ] KG 노드→VDB 파생 코드 작성: `internal/reindex/kg_to_vdb.go`
+- [ ] KG 노드→VDB 파생 코드: `internal/reindex/kg_to_vdb.go`
   - nodes + 관련 edges → 텍스트 구성
   - KURE-v1 임베딩 → vdb INSERT (source_node_id 채움)
-- [ ] `hyuncello-kg reindex --source kg` 서브커맨드 추가 (또는 `hyuncello-kg derive-vdb`)
+- [ ] `hyuncello-kg reindex --source kg` 서브커맨드 추가
 - [ ] data-flow.md VDB 현황 테이블 실제값으로 업데이트
 
-**검증**: VDB 청크의 source_node_id가 전부 NON-NULL, source가 "linear"/"notion"/"slack" 등 실제 소스
+**검증**: VDB 청크의 source_node_id 전부 NON-NULL, source가 실제 소스명
 
----
-
-## T3. 🔴 Linear → KG 직삽입 파이프라인
-
-**목표**: Linear API → Go ingest → DuckDB nodes/edges 직삽입 구현
-
-**작업**:
-- [ ] `internal/ingest/linear.go` 작성
-  - Linear GraphQL 클라이언트 (issues, projects, teams, users, comments)
-  - 이슈→노드, assignee/label/project→엣지 스키마 매핑
-  - confidence=0.90, origin="linear", provenance 필드 채움
-- [ ] `scripts/linear_to_kg.py` 작성 (또는 Go ingest로 완전 대체)
-  - 현재 cron이 참조하나 파일이 없어 실패 중
-- [ ] `hyuncello-kg ingest --source linear` 실제 동작 확인
-- [ ] 중복 방지: upsert (source_uri 기준)
-
-**검증**: `hyuncello-kg ingest --source linear` → DuckDB에 Linear 소스 노드/엣지 삽입, origin="linear"
-
----
-
-## T4. 🟡 Notion → KG 직삽입 파이프라인
-
-**목표**: Notion API → Go ingest → DuckDB nodes/edges 직삽입
-
-**작업**:
-- [ ] `internal/ingest/notion.go` 작성
-  - Notion REST API 클라이언트 (pages, databases, blocks)
-  - 페이지→노드, 관계→엣지 스키마 매핑
-  - confidence=0.85, origin="notion"
-- [ ] Notion DB ID 2개 (조회/종료) 활용
-- [ ] `hyuncello-kg ingest --source notion` 실제 동작 확인
-
-**검증**: `hyuncello-kg ingest --source notion` → DuckDB에 Notion 소스 노드 삽입, origin="notion"
+**선행**: T3~T5 완료 후 (KG에 데이터가 있어야 파생 가능)
 
 ---
 
@@ -83,8 +36,11 @@
   - 현재 엔티티 추출만, triple 생성 없음
 - [ ] confidence=0.65, origin="slack"
 - [ ] `hyuncello-kg ingest --source slack` 실제 동작 확인
+- [ ] xoxp- 유저토큰 사용 (봇토큰은 채널 0개 참여)
 
 **검증**: Slack 메시지 → KG에 엔티티 노드 + 관계 엣지 삽입
+
+**비고**: 레거시 VDB에 Slack 229 chunks / KG 48 nodes 존재. T5에서 Go ingest로 재구축
 
 ---
 
@@ -98,8 +54,6 @@
   - 타입별 extractor: URL→readability, PDF→pymupdf, 이미지→Vision/OCR, 텍스트→그대로
   - 추출 텍스트 → KG 인제스트 (직삽입 or LLM triple)
 - [ ] Telegram→inbox 저장 로직 (Hermes 스킬 또는 provider.py 훅)
-  - "이거 inbox에 넣어" → inbox 디렉토리에 파일 저장
-  - 파일/이미지/링크 자동 분류
 - [ ] iOS Shortcut용 API 엔드포인트 (선택)
 - [ ] Inbox 처리 cron (선택: 주기적 inbox 비우기→KG 인제스트)
 
@@ -142,14 +96,21 @@
 ## 의존 관계
 
 ```
-T1 (Obsidian 제거) ──→ T2 (VDB 초기화+파생)
-                    ──→ T3, T4, T5 (ingest 구현)
-                    
-T3, T4, T5 (ingest) ──→ T2 (KG→VDB 파생)
-                     ──→ T8 (cron 정비)
+T1 ✅ ──→ T2 (VDB 초기화+파생)
+T3 ✅ ──→ T2
+T4 ✅ ──→ T2
+T5 ⏳ ──→ T2
 
-T6 (Inbox) ──→ 독립 (T3~T5 완료 후 inbox→KG 연결)
-T7 (provider) ──→ 독립 (ingest와 무관)
-
-권장 순서: T1 → T3 → T4 → T5 → T2 → T6 → T7 → T8
+T3, T4, T5 ──→ T8 (cron 정비)
+T6 ──→ 독립 (T3~T5 완료 후 inbox→KG 연결)
+T7 ──→ 독립 (ingest와 무관)
 ```
+
+**권장 순서**: ~~T1~~ → ~~T3~~ → ~~T4~~ → **T5** → T2 → T6 → T7 → T8
+
+---
+
+## 알려진 이슈
+
+- **Linear NULL 바인딩**: ~15개 노드 `could not bind parameter`. NULL→빈 문자열 COALESCE 필요
+- **Notion API 버전**: `2025-09-03` 사용 불가. `2022-06-28` 고정

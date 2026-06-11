@@ -16,6 +16,7 @@ type DuckDBGraphStore struct {
 }
 
 // NewDuckDBGraphStore opens the DuckDB database at dbPath and returns a GraphStore.
+// It auto-creates the schema (nodes, edges, vdb tables) if they don't exist.
 func NewDuckDBGraphStore(dbPath string) (*DuckDBGraphStore, error) {
 	db, err := sql.Open("duckdb", dbPath)
 	if err != nil {
@@ -25,7 +26,70 @@ func NewDuckDBGraphStore(dbPath string) (*DuckDBGraphStore, error) {
 	if err := db.Ping(); err != nil {
 		return nil, fmt.Errorf("ping duckdb: %w", err)
 	}
-	return &DuckDBGraphStore{db: db}, nil
+	s := &DuckDBGraphStore{db: db}
+	if err := s.ensureSchema(); err != nil {
+		return nil, fmt.Errorf("ensure schema: %w", err)
+	}
+	return s, nil
+}
+
+// ensureSchema creates tables if they don't exist.
+func (s *DuckDBGraphStore) ensureSchema() error {
+	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS nodes (
+		id VARCHAR PRIMARY KEY,
+		type VARCHAR,
+		description VARCHAR,
+		source VARCHAR,
+		category VARCHAR,
+		confidence DOUBLE DEFAULT 0.0,
+		rank VARCHAR DEFAULT 'normal',
+		created_by VARCHAR DEFAULT '',
+		source_uri VARCHAR DEFAULT '',
+		valid_from VARCHAR DEFAULT '',
+		valid_to VARCHAR DEFAULT '',
+		provenance JSON,
+		aliases JSON,
+		merge_count INTEGER DEFAULT 0
+	)`)
+	if err != nil {
+		return fmt.Errorf("create nodes table: %w", err)
+	}
+	_, err = s.db.Exec(`CREATE TABLE IF NOT EXISTS edges (
+		id VARCHAR PRIMARY KEY,
+		source_id VARCHAR,
+		target_id VARCHAR,
+		relation VARCHAR,
+		description VARCHAR,
+		weight DOUBLE DEFAULT 0.0,
+		source VARCHAR,
+		category VARCHAR,
+		confidence DOUBLE DEFAULT 0.0,
+		rank VARCHAR DEFAULT 'normal',
+		created_by VARCHAR DEFAULT '',
+		source_uri VARCHAR DEFAULT '',
+		valid_from VARCHAR DEFAULT '',
+		valid_to VARCHAR DEFAULT '',
+		provenance JSON,
+		conflict_resolution VARCHAR DEFAULT '',
+		competing JSON
+	)`)
+	if err != nil {
+		return fmt.Errorf("create edges table: %w", err)
+	}
+	_, err = s.db.Exec(`CREATE TABLE IF NOT EXISTS vdb (
+		chunk_id VARCHAR PRIMARY KEY,
+		source_node_id VARCHAR DEFAULT '',
+		source VARCHAR DEFAULT '',
+		content VARCHAR,
+		embedding FLOAT[1024],
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		doc_id VARCHAR DEFAULT '',
+		chunk_index INTEGER DEFAULT 0
+	)`)
+	if err != nil {
+		return fmt.Errorf("create vdb table: %w", err)
+	}
+	return nil
 }
 
 // jsonOrNull returns the string as-is if non-empty, or nil if empty.

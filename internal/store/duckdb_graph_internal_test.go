@@ -108,7 +108,7 @@ func TestDuckDBGraphStore_CreateAndGetNode(t *testing.T) {
 	node := testNode("node-1", "Person", "Test person", "test")
 	node.Category = "structured"
 	node.Confidence = 0.9
-	node.Rank = 1
+	node.Rank = "preferred"
 	node.CreatedBy = "tester"
 	node.SourceURI = "https://example.com"
 	node.Aliases = []string{"Alice", "A"}
@@ -142,8 +142,8 @@ func TestDuckDBGraphStore_CreateAndGetNode(t *testing.T) {
 	if got.Confidence != 0.9 {
 		t.Errorf("Confidence = %f, want %f", got.Confidence, 0.9)
 	}
-	if got.Rank != 1 {
-		t.Errorf("Rank = %d, want %d", got.Rank, 1)
+	if got.Rank != "preferred" {
+		t.Errorf("Rank = %s, want preferred", got.Rank)
 	}
 	if len(got.Aliases) != 2 {
 		t.Errorf("Aliases length = %d, want 2", len(got.Aliases))
@@ -200,7 +200,7 @@ func TestDuckDBGraphStore_CreateAndGetEdge(t *testing.T) {
 	edge.Source = "test"
 	edge.Category = "structured"
 	edge.Confidence = 0.8
-	edge.Rank = 1
+	edge.Rank = "preferred"
 
 	created, err := store.UpsertEdge(edge)
 	if err != nil {

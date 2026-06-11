@@ -6,29 +6,6 @@ import (
 	"github.com/hyuncello/kg/internal/model"
 )
 
-// SlackIngester reads messages from Slack via API.
-// TODO: Phase 2 — implement Slack API integration
-type SlackIngester struct {
-	APIToken string
-	Chunker  *Chunker
-}
-
-// NewSlackIngester creates a new SlackIngester.
-func NewSlackIngester(apiToken string, maxChunkSize, overlap int) *SlackIngester {
-	return &SlackIngester{
-		APIToken: apiToken,
-		Chunker:  NewChunker(maxChunkSize, overlap),
-	}
-}
-
-// Name returns the source name.
-func (s *SlackIngester) Name() string { return "slack" }
-
-// Ingest reads Slack messages and produces Chunks.
-func (s *SlackIngester) Ingest(progress func(done, total int)) ([]model.Chunk, error) {
-	return nil, fmt.Errorf("Slack ingester not yet implemented — Phase 2")
-}
-
 // LinearIngester reads issues from Linear via GraphQL API.
 // TODO: Phase 2 — implement Linear API integration
 type LinearIngester struct {

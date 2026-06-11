@@ -1,0 +1,288 @@
+package ingest
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/hyuncello/kg/internal/model"
+)
+
+const (
+	slackSource     = "slack"
+	slackConfidence = 0.80
+	slackRank       = "normal"
+	slackCreatedBy  = "slack_ingest"
+)
+
+// slackNamespace is the UUID namespace for deterministic Slack entity IDs.
+var slackNamespace = uuid.MustParse("6ba7b812-9dad-11d1-80b4-00c04fd430c8")
+
+// slackNodeID generates a deterministic node ID for a Slack entity.
+func slackNodeID(prefix, slackID string) string {
+	return uuid.NewSHA1(slackNamespace, []byte(fmt.Sprintf("slack:%s:%s", prefix, slackID))).String()
+}
+
+// slackEdgeID generates a deterministic edge ID for a Slack relation.
+func slackEdgeID(srcID, tgtID, relation string) string {
+	return uuid.NewSHA1(slackNamespace, []byte(fmt.Sprintf("edge:%s:%s:%s", srcID, relation, tgtID))).String()
+}
+
+// mentionRegex matches <@U12345> or <@U12345|username> patterns.
+var mentionRegex = regexp.MustCompile(`<@([A-Z][A-Z0-9]+)(?:\|[^>]+)?>`)
+
+// parseMentions extracts user IDs from Slack mention patterns in message text.
+func parseMentions(text string) []string {
+	matches := mentionRegex.FindAllStringSubmatch(text, -1)
+	seen := make(map[string]bool)
+	var userIDs []string
+	for _, m := range matches {
+		id := m[1]
+		if !seen[id] {
+			seen[id] = true
+			userIDs = append(userIDs, id)
+		}
+	}
+	return userIDs
+}
+
+// slackTSToTime converts a Slack TS string (e.g. "1234567890.123456") to Unix epoch seconds string.
+func slackTSToTime(ts string) string {
+	parts := strings.SplitN(ts, ".", 2)
+	sec, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		return ""
+	}
+	// Slack timestamps are Unix epoch seconds
+	return fmt.Sprintf("%d", sec)
+}
+
+// MapSlackChannelToNode converts a SlackChannel to a KG Node.
+func MapSlackChannelToNode(ch SlackChannel) model.Node {
+	prov := map[string]any{
+		"slackId":    ch.ID,
+		"isChannel":  ch.IsChannel,
+		"isPrivate":  ch.IsPrivate,
+		"numMembers": ch.NumMembers,
+	}
+	provJSON, _ := json.Marshal(prov)
+
+	return model.Node{
+		NodeID:      slackNodeID("channel", ch.ID),
+		EntityType:  "channel",
+		Description: ch.Name,
+		Source:      slackSource,
+		Category:    "",
+		Confidence:  slackConfidence,
+		Rank:        slackRank,
+		CreatedBy:   slackCreatedBy,
+		SourceURI:   fmt.Sprintf("slack://channel/%s", ch.ID),
+		ValidFrom:   "",
+		ValidTo:     "",
+		Provenance:  string(provJSON),
+		Aliases:     []string{},
+		MergeCount:  0,
+	}
+}
+
+// MapSlackUserToNode converts a SlackUser to a KG Node.
+func MapSlackUserToNode(u SlackUser) model.Node {
+	desc := u.RealName
+	if desc == "" {
+		desc = u.DisplayName
+	}
+	if desc == "" {
+		desc = u.Profile.DisplayName24
+	}
+	if desc == "" {
+		desc = u.Name
+	}
+
+	prov := map[string]any{
+		"slackId":     u.ID,
+		"name":        u.Name,
+		"realName":    u.RealName,
+		"displayName": u.DisplayName,
+		"isBot":       u.IsBot,
+	}
+	provJSON, _ := json.Marshal(prov)
+
+	aliases := []string{u.Name}
+	if u.RealName != "" {
+		aliases = append(aliases, u.RealName)
+	}
+	if u.DisplayName != "" {
+		aliases = append(aliases, u.DisplayName)
+	}
+
+	return model.Node{
+		NodeID:      slackNodeID("user", u.ID),
+		EntityType:  "person",
+		Description: desc,
+		Source:      slackSource,
+		Category:    "",
+		Confidence:  slackConfidence,
+		Rank:        slackRank,
+		CreatedBy:   slackCreatedBy,
+		SourceURI:   fmt.Sprintf("slack://user/%s", u.ID),
+		ValidFrom:   "",
+		ValidTo:     "",
+		Provenance:  string(provJSON),
+		Aliases:     aliases,
+		MergeCount:  0,
+	}
+}
+
+// MapSlackMessageToNode converts a SlackMessage to a KG Node.
+// channelName is used in the description for context.
+func MapSlackMessageToNode(msg SlackMessage, channelName string) model.Node {
+	// Determine entity type
+	entityType := "message"
+	if msg.SubType == "bot_message" {
+		entityType = "bot_message"
+	}
+
+	// Build description: [channelName] userName — text (first 100 chars)
+	userName := msg.UserName
+	if userName == "" {
+		userName = msg.User
+	}
+	textPreview := msg.Text
+	if len(textPreview) > 100 {
+		textPreview = textPreview[:100] + "..."
+	}
+	desc := fmt.Sprintf("[%s] %s — %s", channelName, userName, textPreview)
+
+	// Source URI
+	sourceURI := fmt.Sprintf("slack://message/%s/%s", msg.Channel, msg.TS)
+
+	// Provenance
+	prov := map[string]any{
+		"slackId":     msg.TS,
+		"channel":     msg.Channel,
+		"channelName": channelName,
+		"timestamp":   msg.TS,
+		"author":      msg.User,
+		"subtype":     msg.SubType,
+	}
+	provJSON, _ := json.Marshal(prov)
+
+	// ValidFrom from timestamp
+	validFrom := slackTSToTime(msg.TS)
+
+	return model.Node{
+		NodeID:      slackNodeID("message", msg.Channel+":"+msg.TS),
+		EntityType:  entityType,
+		Description: desc,
+		Source:      slackSource,
+		Category:    "",
+		Confidence:  slackConfidence,
+		Rank:        slackRank,
+		CreatedBy:   slackCreatedBy,
+		SourceURI:   sourceURI,
+		ValidFrom:   validFrom,
+		ValidTo:     "",
+		Provenance:  string(provJSON),
+		Aliases:     []string{},
+		MergeCount:  0,
+	}
+}
+
+// --- Edge builders ---
+
+// slackNewEdge creates a base Slack edge with common fields.
+func slackNewEdge(srcID, tgtID, relation, description, sourceURI, validFrom string) model.Edge {
+	return model.Edge{
+		EdgeID:            slackEdgeID(srcID, tgtID, relation),
+		SourceID:          srcID,
+		TargetID:          tgtID,
+		Relation:          relation,
+		Description:       description,
+		Weight:            1.0,
+		Source:            slackSource,
+		Category:          "",
+		Confidence:        slackConfidence,
+		Rank:              slackRank,
+		CreatedBy:         slackCreatedBy,
+		SourceURI:         sourceURI,
+		ValidFrom:         validFrom,
+		ValidTo:           "",
+		Provenance:        "{}",
+		ConflictResolution: "",
+		Competing:         "",
+	}
+}
+
+// BuildSlackMessageEdges creates all edges for a given Slack message.
+// channelNodeID: the deterministic node ID of the channel
+// authorNodeID: the deterministic node ID of the author user (empty string if unknown)
+func BuildSlackMessageEdges(msg SlackMessage, channelNodeID, authorNodeID string) []model.Edge {
+	var edges []model.Edge
+	msgNodeID := slackNodeID("message", msg.Channel+":"+msg.TS)
+	validFrom := slackTSToTime(msg.TS)
+	sourceURI := fmt.Sprintf("slack://message/%s/%s", msg.Channel, msg.TS)
+
+	// posted_in — message → channel (weight=1.0)
+	if channelNodeID != "" {
+		e := slackNewEdge(msgNodeID, channelNodeID, "posted_in",
+			fmt.Sprintf("Message posted in channel %s", msg.Channel),
+			sourceURI, validFrom)
+		e.Weight = 1.0
+		edges = append(edges, e)
+	}
+
+	// authored_by — message → user (weight=1.0)
+	if authorNodeID != "" {
+		e := slackNewEdge(msgNodeID, authorNodeID, "authored_by",
+			fmt.Sprintf("Message authored by %s", msg.User),
+			sourceURI, validFrom)
+		e.Weight = 1.0
+		edges = append(edges, e)
+	}
+
+	// replies_to — message → parent message (weight=0.8)
+	// Only if thread_ts is present and ts != thread_ts
+	if msg.ThreadTS != "" && msg.TS != msg.ThreadTS {
+		parentMsgNodeID := slackNodeID("message", msg.Channel+":"+msg.ThreadTS)
+		e := slackNewEdge(msgNodeID, parentMsgNodeID, "replies_to",
+			fmt.Sprintf("Reply to thread %s", msg.ThreadTS),
+			sourceURI, validFrom)
+		e.Weight = 0.8
+		edges = append(edges, e)
+	}
+
+	// mentions — message → mentioned user (weight=0.5)
+	mentionedUserIDs := parseMentions(msg.Text)
+	for _, userID := range mentionedUserIDs {
+		mentionedNodeID := slackNodeID("user", userID)
+		e := slackNewEdge(msgNodeID, mentionedNodeID, "mentions",
+			fmt.Sprintf("Message mentions user %s", userID),
+			sourceURI, validFrom)
+		e.Weight = 0.5
+		edges = append(edges, e)
+	}
+
+	return edges
+}
+
+// BuildSlackChannelEdges creates edges for a channel (channel → member).
+// memberIDs: list of user IDs belonging to the channel.
+func BuildSlackChannelEdges(ch SlackChannel, memberIDs []string) []model.Edge {
+	var edges []model.Edge
+	channelNodeID := slackNodeID("channel", ch.ID)
+
+	for _, uid := range memberIDs {
+		userNodeID := slackNodeID("user", uid)
+		edges = append(edges, slackNewEdge(
+			channelNodeID, userNodeID, "has_member",
+			fmt.Sprintf("Channel %s has member %s", ch.Name, uid),
+			fmt.Sprintf("slack://channel/%s", ch.ID),
+			"",
+		))
+	}
+
+	return edges
+}

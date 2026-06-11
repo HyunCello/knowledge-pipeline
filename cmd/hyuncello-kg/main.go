@@ -25,7 +25,6 @@ func main() {
 		flagQueryMode   string
 		flagDBPath      string
 		flagExtractMode string
-		flagIngestSrc   string
 	)
 
 	rootCmd := &cobra.Command{
@@ -302,45 +301,6 @@ Results are printed as JSON to stdout when --json is set.`,
 	extractCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
 	extractCmd.Flags().StringVar(&flagExtractMode, "mode", "pipeline", "Extraction mode: pipeline|mecab|llm")
 
-	// --- ingest ---
-	ingestCmd := &cobra.Command{
-		Use:   "ingest",
-		Short: "Ingest external data into KG (Linear, Notion, Slack)",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			source := flagIngestSrc
-			if source == "" {
-				source = "linear"
-			}
-			cfg, err := config.Load("")
-			if err != nil {
-				return fmt.Errorf("load config: %w", err)
-			}
-			dbPath := cfg.DBPath
-			if flagDBPath != "" {
-				dbPath = flagDBPath
-			}
-
-			gs, err := store.NewDuckDBGraphStore(dbPath)
-			if err != nil {
-				return fmt.Errorf("open graph store: %w", err)
-			}
-			defer gs.Close()
-
-			// For now, just report stats — actual ingest logic in Phase 3
-			stats, err := gs.Stats()
-			if err != nil {
-				return fmt.Errorf("get stats: %w", err)
-			}
-
-			fmt.Printf("Ingest source: %s\n", source)
-			fmt.Printf("Current KG: %d nodes, %d edges\n", stats.Nodes, stats.Edges)
-			fmt.Println("Note: Actual ingest logic coming in Phase 3")
-
-			return nil
-		},
-	}
-	ingestCmd.Flags().StringVar(&flagIngestSrc, "source", "linear", "Data source: linear|notion|slack")
-
 	// --- alembic ---
 	alembicCmd := &cobra.Command{
 		Use:   "alembic [user-text]",
@@ -375,7 +335,7 @@ Results are printed as JSON to stdout when --json is set.`,
 	}
 	alembicCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
 
-	rootCmd.AddCommand(versionCmd, queryCmd, statsCmd, hopCmd, getNodeCmd, extractCmd, ingestCmd, alembicCmd, newReindexCmd())
+	rootCmd.AddCommand(versionCmd, queryCmd, statsCmd, hopCmd, getNodeCmd, extractCmd, newIngestCmd(), alembicCmd, newReindexCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)

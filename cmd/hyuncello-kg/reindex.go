@@ -96,8 +96,11 @@ Sources:
 					if token == "" {
 						token = os.Getenv("SLACK_BOT_TOKEN")
 					}
-					ing := reindex.NewSlackIngester(token, flagMaxChunk, flagOverlap)
-					ingesters = append(ingesters, ing)
+					// SlackIngester moved to internal/ingest (KG pipeline); Phase 2 reindex stub removed
+					_ = token
+					fmt.Fprintln(os.Stderr, "warning: slack reindex not yet implemented (Phase 2)")
+					// ing := reindex.NewSlackIngester(token, flagMaxChunk, flagOverlap)
+					// ingesters = append(ingesters, ing)
 
 				case "linear":
 					apiKey := os.Getenv("LINEAR_API_KEY")

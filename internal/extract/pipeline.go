@@ -26,17 +26,21 @@ type PipelineExtractor struct {
 
 // NewPipelineExtractor creates a 3-tier pipeline.
 // Empty URLs use defaults: gliner=:9999, kiwi=:9998.
-// Pass empty glinerURL to disable tier 1 (e.g. for testing).
-func NewPipelineExtractor(glinerURL, kiwiURL string) *PipelineExtractor {
+// Pass lazyStart=false for tests (disables auto server start).
+func NewPipelineExtractor(glinerURL, kiwiURL string, lazyStart ...bool) *PipelineExtractor {
+	ls := true
+	if len(lazyStart) > 0 {
+		ls = lazyStart[0]
+	}
 	pe := &PipelineExtractor{
 		mecab: NewMecabExtractor(),
 	}
-	if glinerURL != "" || glinerURL == "" {
-		// Always create — Extract will handle connection failure gracefully
+	if ls {
 		pe.gliner = NewGlinerExtractor(glinerURL)
-	}
-	if kiwiURL != "" || kiwiURL == "" {
 		pe.kiwi = NewKiwiExtractor(kiwiURL)
+	} else {
+		pe.gliner = NewGlinerExtractor(glinerURL, WithLazyStart(false))
+		pe.kiwi = NewKiwiExtractor(kiwiURL, false)
 	}
 	return pe
 }

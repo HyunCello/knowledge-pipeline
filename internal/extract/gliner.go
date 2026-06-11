@@ -2,25 +2,30 @@ package extract
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"time"
 )
 
 // GlinerExtractor extracts entities via GLiNER HTTP server (tier 1).
 // POST /predict → {entities: [{text, label, score, start, end}]}
+// On connection failure, attempts lazy start via launchd and retries.
 type GlinerExtractor struct {
 	baseURL    string
 	labels     []string
 	threshold  float64
 	httpClient *http.Client
+	manager    *ServerManager
 }
 
 type glinerOptions struct {
-	Labels    []string
-	Threshold float64
+	Labels     []string
+	Threshold  float64
+	LazyStart  bool
 }
 
 // GlinerOption configures GlinerExtractor.
@@ -34,12 +39,20 @@ func WithThreshold(t float64) GlinerOption {
 	return func(o *glinerOptions) { o.Threshold = t }
 }
 
+// WithLazyStart enables or disables lazy server start on connection failure.
+// Default: true. Set false for tests.
+func WithLazyStart(enabled bool) GlinerOption {
+	return func(o *glinerOptions) { o.LazyStart = enabled }
+}
+
 // NewGlinerExtractor creates a GLiNER HTTP client.
 // baseURL defaults to "http://localhost:9999".
+// Lazy start is enabled by default; use WithLazyStart(false) for tests.
 func NewGlinerExtractor(baseURL string, opts ...GlinerOption) *GlinerExtractor {
 	cfg := glinerOptions{
 		Labels:    []string{"person", "organization", "tech", "concept"},
 		Threshold: 0.5,
+		LazyStart: true,
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -47,12 +60,22 @@ func NewGlinerExtractor(baseURL string, opts ...GlinerOption) *GlinerExtractor {
 	if baseURL == "" {
 		baseURL = "http://localhost:9999"
 	}
-	return &GlinerExtractor{
+	e := &GlinerExtractor{
 		baseURL:   baseURL,
 		labels:    cfg.Labels,
 		threshold: cfg.Threshold,
 		httpClient: &http.Client{Timeout: 30 * time.Second},
 	}
+	// Lazy start via launchd (disabled for tests)
+	if cfg.LazyStart {
+		e.manager = NewServerManager(ServerConfig{
+			Name:     "gliner",
+			BaseURL:  baseURL,
+			StartCmd: "launchctl kickstart gui/$(id -u)/com.hyuncello.gliner-server",
+			MaxWait:  60 * time.Second,
+		})
+	}
+	return e
 }
 
 func (e *GlinerExtractor) Name() string { return "gliner" }
@@ -62,6 +85,25 @@ func (e *GlinerExtractor) Extract(text string) (*ExtractResult, error) {
 		return &ExtractResult{Method: "gliner"}, nil
 	}
 
+	result, err := e.doExtract(text)
+	if err == nil {
+		return result, nil
+	}
+
+	// Connection failure — try lazy start
+	if e.manager != nil {
+		log.Printf("[gliner] connection failed: %v — attempting lazy start", err)
+		if startErr := e.manager.EnsureRunning(context.Background()); startErr != nil {
+			return nil, fmt.Errorf("gliner lazy start failed: %w (original error: %v)", startErr, err)
+		}
+		// Retry once after server is up
+		return e.doExtract(text)
+	}
+
+	return nil, err
+}
+
+func (e *GlinerExtractor) doExtract(text string) (*ExtractResult, error) {
 	reqBody := map[string]any{
 		"text":      text,
 		"labels":   e.labels,
@@ -83,7 +125,7 @@ func (e *GlinerExtractor) Extract(text string) (*ExtractResult, error) {
 
 	if resp.StatusCode != 200 {
 		respBody, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("gliner HTTP %d: %s", resp.StatusCode, string(respBody[:200]))
+		return nil, fmt.Errorf("gliner HTTP %d: %s", resp.StatusCode, string(respBody[:min(len(respBody), 200)]))
 	}
 
 	var data struct {

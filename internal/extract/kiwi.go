@@ -2,9 +2,11 @@ package extract
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"time"
 )
@@ -12,21 +14,40 @@ import (
 // KiwiExtractor extracts noun entities via Kiwi HTTP server (tier 2).
 // POST /tokenize → {tokens: [{form, tag, start, len}]}
 // Filters NNP/NNG tokens and maps them to entity types.
+// On connection failure, attempts lazy start via launchd and retries.
 type KiwiExtractor struct {
 	baseURL    string
 	httpClient *http.Client
+	manager    *ServerManager
+	lazyStart  bool
 }
 
 // NewKiwiExtractor creates a Kiwi HTTP client.
 // baseURL defaults to "http://localhost:9998".
-func NewKiwiExtractor(baseURL string) *KiwiExtractor {
+// On connection failure, lazy starts via launchd and retries.
+// Set lazyStart=false for tests.
+func NewKiwiExtractor(baseURL string, lazyStart ...bool) *KiwiExtractor {
+	ls := true
+	if len(lazyStart) > 0 {
+		ls = lazyStart[0]
+	}
 	if baseURL == "" {
 		baseURL = "http://localhost:9998"
 	}
-	return &KiwiExtractor{
+	e := &KiwiExtractor{
 		baseURL:    baseURL,
 		httpClient: &http.Client{Timeout: 10 * time.Second},
+		lazyStart:  ls,
 	}
+	if ls {
+		e.manager = NewServerManager(ServerConfig{
+			Name:     "kiwi",
+			BaseURL:  baseURL,
+			StartCmd: "launchctl kickstart gui/$(id -u)/com.hyuncello.kiwi-server",
+			MaxWait:  30 * time.Second,
+		})
+	}
+	return e
 }
 
 func (e *KiwiExtractor) Name() string { return "kiwi" }
@@ -36,6 +57,25 @@ func (e *KiwiExtractor) Extract(text string) (*ExtractResult, error) {
 		return &ExtractResult{Method: "kiwi"}, nil
 	}
 
+	result, err := e.doExtract(text)
+	if err == nil {
+		return result, nil
+	}
+
+	// Connection failure — try lazy start
+	if e.lazyStart && e.manager != nil {
+		log.Printf("[kiwi] connection failed: %v — attempting lazy start", err)
+		if startErr := e.manager.EnsureRunning(context.Background()); startErr != nil {
+			return nil, fmt.Errorf("kiwi lazy start failed: %w (original error: %v)", startErr, err)
+		}
+		// Retry once after server is up
+		return e.doExtract(text)
+	}
+
+	return nil, err
+}
+
+func (e *KiwiExtractor) doExtract(text string) (*ExtractResult, error) {
 	reqBody := map[string]any{"text": text, "format": "json"}
 	body, _ := json.Marshal(reqBody)
 
@@ -53,7 +93,7 @@ func (e *KiwiExtractor) Extract(text string) (*ExtractResult, error) {
 
 	if resp.StatusCode != 200 {
 		respBody, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("kiwi HTTP %d: %s", resp.StatusCode, string(respBody[:200]))
+		return nil, fmt.Errorf("kiwi HTTP %d: %s", resp.StatusCode, string(respBody[:min(len(respBody), 200)]))
 	}
 
 	var data struct {

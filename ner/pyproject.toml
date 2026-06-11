@@ -1,0 +1,26 @@
+[project]
+name = "hyuncello-ner"
+version = "0.1.0"
+description = "Korean NER toolkit: GLiNER zero-shot + Kiwi morpheme + MeCab fallback"
+requires-python = ">=3.11"
+dependencies = [
+    "kiwipiepy>=0.23",
+    "gliner>=0.2",
+    "torch>=2.0,<2.3",
+    "numpy<2",
+    "transformers>=4.40,<4.52",
+    "onnxruntime>=1.15,<1.24",
+]
+
+[project.scripts]
+# All 3 engines expose CLI + Server symmetrically
+kiwi-cli = "hyuncello_ner.kiwi:cli_main"
+kiwi-server = "hyuncello_ner.kiwi:server_main"
+mecab-cli = "hyuncello_ner.mecab:cli_main"
+mecab-server = "hyuncello_ner.mecab:server_main"
+gliner-cli = "hyuncello_ner.gliner.cli:main"
+gliner-server = "hyuncello_ner.gliner.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

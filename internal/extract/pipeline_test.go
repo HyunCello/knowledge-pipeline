@@ -32,7 +32,7 @@ func TestPipelineExtractor_MockAllTiers(t *testing.T) {
 	defer glinerServer.Close()
 	defer kiwiServer.Close()
 
-	pe := NewPipelineExtractor(glinerServer.URL, kiwiServer.URL)
+	pe := NewPipelineExtractor(glinerServer.URL, kiwiServer.URL, false)
 	result, err := pe.Extract("박시형은 로봇을 만든다")
 	if err != nil {
 		t.Fatalf("pipeline failed: %v", err)
@@ -74,7 +74,7 @@ func TestPipelineExtractor_GlinerDown(t *testing.T) {
 	defer glinerServer.Close()
 	defer kiwiServer.Close()
 
-	pe := NewPipelineExtractor(glinerServer.URL, kiwiServer.URL)
+	pe := NewPipelineExtractor(glinerServer.URL, kiwiServer.URL, false)
 	result, err := pe.Extract("박시형")
 	if err != nil {
 		t.Fatalf("pipeline should not fail when tier1 is down: %v", err)
@@ -109,7 +109,7 @@ func TestPipelineExtractor_KiwiDown(t *testing.T) {
 	defer glinerServer.Close()
 	defer kiwiServer.Close()
 
-	pe := NewPipelineExtractor(glinerServer.URL, kiwiServer.URL)
+	pe := NewPipelineExtractor(glinerServer.URL, kiwiServer.URL, false)
 	result, err := pe.Extract("박시형은 로봇을 만든다")
 	if err != nil {
 		t.Fatalf("pipeline should not fail when tier2 is down: %v", err)
@@ -137,7 +137,7 @@ func TestPipelineExtractor_BothServersDown(t *testing.T) {
 	defer glinerServer.Close()
 	defer kiwiServer.Close()
 
-	pe := NewPipelineExtractor(glinerServer.URL, kiwiServer.URL)
+	pe := NewPipelineExtractor(glinerServer.URL, kiwiServer.URL, false)
 	result, err := pe.Extract("박시형은 로봇을 만든다")
 	if err != nil {
 		t.Fatalf("pipeline should not fail when both servers are down: %v", err)
@@ -153,7 +153,7 @@ func TestPipelineExtractor_BothServersDown(t *testing.T) {
 }
 
 func TestPipelineExtractor_EmptyInput(t *testing.T) {
-	pe := NewPipelineExtractor("http://localhost:9999", "http://localhost:9998")
+	pe := NewPipelineExtractor("http://localhost:9999", "http://localhost:9998", false)
 	result, err := pe.Extract("")
 	if err != nil {
 		t.Fatalf("empty input should not error: %v", err)
@@ -167,7 +167,7 @@ func TestPipelineExtractor_EmptyInput(t *testing.T) {
 }
 
 func TestPipelineStats(t *testing.T) {
-	pe := NewPipelineExtractor("http://localhost:9999", "http://localhost:9998")
+	pe := NewPipelineExtractor("http://localhost:9999", "http://localhost:9998", false)
 	stats := pe.PipelineStats()
 	if stats == "" {
 		t.Error("PipelineStats should return non-empty string")
@@ -175,7 +175,7 @@ func TestPipelineStats(t *testing.T) {
 }
 
 func TestPipeline_LearnFromGliner_Empty(t *testing.T) {
-	pe := NewPipelineExtractor("http://localhost:9999", "http://localhost:9998")
+	pe := NewPipelineExtractor("http://localhost:9999", "http://localhost:9998", false)
 	pe.learnFromGliner(nil)
 	pe.learnFromGliner([]Entity{})
 }

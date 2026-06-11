@@ -28,7 +28,7 @@ func TestKiwiExtractor_Mock(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewKiwiExtractor(server.URL)
+	ext := NewKiwiExtractor(server.URL, false)
 	result, err := ext.Extract("박시형은 로봇을 만든다")
 	if err != nil {
 		t.Fatalf("extract failed: %v", err)
@@ -59,7 +59,7 @@ func TestKiwiExtractor_ShortTokenFilter(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewKiwiExtractor(server.URL)
+	ext := NewKiwiExtractor(server.URL, false)
 	result, err := ext.Extract("은 로봇 A AI")
 	if err != nil {
 		t.Fatalf("extract failed: %v", err)
@@ -83,7 +83,7 @@ func TestKiwiExtractor_SLForeignWord(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewKiwiExtractor(server.URL)
+	ext := NewKiwiExtractor(server.URL, false)
 	result, err := ext.Extract("MeCab과 ROS를 김유현이 쓴다")
 	if err != nil {
 		t.Fatalf("extract failed: %v", err)
@@ -117,7 +117,7 @@ func TestKiwiExtractor_MalformedJSON(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewKiwiExtractor(server.URL)
+	ext := NewKiwiExtractor(server.URL, false)
 	_, err := ext.Extract("test")
 	if err == nil {
 		t.Error("expected error for malformed JSON, got nil")
@@ -134,7 +134,7 @@ func TestKiwiExtractor_EmptyTokens(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewKiwiExtractor(server.URL)
+	ext := NewKiwiExtractor(server.URL, false)
 	result, err := ext.Extract("동사만 있어요")
 	if err != nil {
 		t.Fatalf("extract failed: %v", err)
@@ -154,7 +154,7 @@ func TestKiwiExtractor_ErrorField(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewKiwiExtractor(server.URL)
+	ext := NewKiwiExtractor(server.URL, false)
 	_, err := ext.Extract("test")
 	if err == nil {
 		t.Error("expected error from Kiwi error field, got nil")
@@ -170,7 +170,7 @@ func TestKiwiExtractor_HTTPErrors(t *testing.T) {
 			}))
 			defer server.Close()
 
-			ext := NewKiwiExtractor(server.URL)
+			ext := NewKiwiExtractor(server.URL, false)
 			_, err := ext.Extract("test")
 			if err == nil {
 				t.Errorf("expected error for HTTP %d, got nil", statusCode)
@@ -185,7 +185,7 @@ func TestKiwiExtractor_Timeout(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewKiwiExtractor(server.URL)
+	ext := NewKiwiExtractor(server.URL, false)
 	ext.httpClient = &http.Client{Timeout: 1 * time.Second}
 	_, err := ext.Extract("test")
 	if err == nil {
@@ -206,7 +206,7 @@ func TestKiwiExtractor_DuplicateDedup(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewKiwiExtractor(server.URL)
+	ext := NewKiwiExtractor(server.URL, false)
 	result, err := ext.Extract("로봇 로봇")
 	if err != nil {
 		t.Fatalf("extract failed: %v", err)
@@ -223,7 +223,7 @@ func TestKiwiExtractor_Down_Tier2(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewKiwiExtractor(server.URL)
+	ext := NewKiwiExtractor(server.URL, false)
 	result, err := ext.Extract("박시형은 로봇을 만든다")
 	if err == nil {
 		t.Fatal("expected error when kiwi server returns 500, got nil")
@@ -240,7 +240,7 @@ func TestKiwiExtractor_InvalidResponse(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewKiwiExtractor(server.URL)
+	ext := NewKiwiExtractor(server.URL, false)
 	_, err := ext.Extract("박시형은 로봇을 만든다")
 	if err == nil {
 		t.Fatal("expected error for invalid JSON response from kiwi, got nil")

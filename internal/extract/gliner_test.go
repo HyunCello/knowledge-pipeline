@@ -27,7 +27,7 @@ func TestGlinerExtractor_Mock(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewGlinerExtractor(server.URL, WithThreshold(0.5))
+	ext := NewGlinerExtractor(server.URL, WithThreshold(0.5), WithLazyStart(false))
 	result, err := ext.Extract("박시형은 AROBOT 소속입니다.")
 	if err != nil {
 		t.Fatalf("extract failed: %v", err)
@@ -56,7 +56,7 @@ func TestGlinerExtractor_ThresholdFilter(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewGlinerExtractor(server.URL, WithThreshold(0.5))
+	ext := NewGlinerExtractor(server.URL, WithThreshold(0.5), WithLazyStart(false))
 	result, err := ext.Extract("박시형 noise")
 	if err != nil {
 		t.Fatalf("extract failed: %v", err)
@@ -77,7 +77,7 @@ func TestGlinerExtractor_EmptyEntities(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewGlinerExtractor(server.URL)
+	ext := NewGlinerExtractor(server.URL, WithLazyStart(false))
 	result, err := ext.Extract("meaningless text")
 	if err != nil {
 		t.Fatalf("extract failed: %v", err)
@@ -94,7 +94,7 @@ func TestGlinerExtractor_MalformedJSON(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewGlinerExtractor(server.URL)
+	ext := NewGlinerExtractor(server.URL, WithLazyStart(false))
 	_, err := ext.Extract("test")
 	if err == nil {
 		t.Error("expected error for malformed JSON, got nil")
@@ -112,7 +112,7 @@ func TestGlinerExtractor_ErrorField(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewGlinerExtractor(server.URL)
+	ext := NewGlinerExtractor(server.URL, WithLazyStart(false))
 	_, err := ext.Extract("test")
 	if err == nil {
 		t.Error("expected error from GLiNER error field, got nil")
@@ -132,7 +132,7 @@ func TestGlinerExtractor_DuplicateDedup(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewGlinerExtractor(server.URL)
+	ext := NewGlinerExtractor(server.URL, WithLazyStart(false))
 	result, err := ext.Extract("AROBOT and AROBOT")
 	if err != nil {
 		t.Fatalf("extract failed: %v", err)
@@ -151,7 +151,7 @@ func TestGlinerExtractor_HTTPErrors(t *testing.T) {
 			}))
 			defer server.Close()
 
-			ext := NewGlinerExtractor(server.URL)
+			ext := NewGlinerExtractor(server.URL, WithLazyStart(false))
 			_, err := ext.Extract("test")
 			if err == nil {
 				t.Errorf("expected error for HTTP %d, got nil", statusCode)
@@ -166,7 +166,7 @@ func TestGlinerExtractor_Timeout(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewGlinerExtractor(server.URL)
+	ext := NewGlinerExtractor(server.URL, WithLazyStart(false))
 	ext.httpClient = &http.Client{Timeout: 1 * time.Second}
 	_, err := ext.Extract("test")
 	if err == nil {
@@ -242,7 +242,7 @@ func TestGlinerExtractor_InvalidResponse(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ext := NewGlinerExtractor(server.URL)
+	ext := NewGlinerExtractor(server.URL, WithLazyStart(false))
 	_, err := ext.Extract("some text")
 	if err == nil {
 		t.Fatal("expected error for invalid JSON response, got nil")

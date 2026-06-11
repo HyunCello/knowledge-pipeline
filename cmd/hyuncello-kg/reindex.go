@@ -29,7 +29,6 @@ It reads raw documents, chunks them, computes embeddings, and inserts
 into the DuckDB vdb table.
 
 Sources:
-  - obsidian: Read from local Obsidian vault (markdown files)
   - slack:    Read from Slack API (Phase 2 — not yet implemented)
   - linear:   Read from Linear API (Phase 2 — not yet implemented)
   - notion:   Read from Notion API (Phase 2 — not yet implemented)
@@ -58,20 +57,19 @@ Sources:
 
 			// Validate source
 			validSources := map[string]bool{
-				"obsidian": true,
-				"slack":    true,
-				"linear":   true,
-				"notion":   true,
-				"all":      true,
+				"slack":  true,
+				"linear": true,
+				"notion": true,
+				"all":    true,
 			}
 			if !validSources[flagSource] {
-				return fmt.Errorf("invalid source %q: must be one of obsidian, slack, linear, notion, all", flagSource)
+				return fmt.Errorf("invalid source %q: must be one of slack, linear, notion, all", flagSource)
 			}
 
 			// Determine which sources to process
 			sourceList := []string{flagSource}
 			if flagSource == "all" {
-				sourceList = []string{"obsidian", "slack", "linear", "notion"}
+				sourceList = []string{"slack", "linear", "notion"}
 			}
 
 			// Create reindexer
@@ -93,16 +91,6 @@ Sources:
 			var ingesters []reindex.Ingester
 			for _, src := range sourceList {
 				switch src {
-				case "obsidian":
-					vaultPath := os.Getenv("HYKG_OBSIDIAN_VAULT")
-					if vaultPath == "" {
-						vaultPath = expandHome(config.DefaultObsidianVaultPath)
-					} else {
-						vaultPath = expandHome(vaultPath)
-					}
-					ing := reindex.NewObsidianIngester(vaultPath, flagMaxChunk, flagOverlap)
-					ingesters = append(ingesters, ing)
-
 				case "slack":
 					token := os.Getenv("SLACK_USER_TOKEN")
 					if token == "" {
@@ -134,7 +122,7 @@ Sources:
 		},
 	}
 
-	cmd.Flags().StringVar(&flagSource, "source", "all", "Source to reindex: obsidian, slack, linear, notion, all")
+	cmd.Flags().StringVar(&flagSource, "source", "all", "Source to reindex: slack, linear, notion, all")
 	cmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Dry-run: chunk only, no embedding or DB changes")
 	cmd.Flags().IntVar(&flagBatchSize, "batch-size", 32, "Embedding API batch size")
 	cmd.Flags().StringVar(&flagDBPath, "db", "", "Override DuckDB path")

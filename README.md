@@ -39,12 +39,11 @@ KG에 저장된 노드/엣지의 origin과 confidence를 조회해 사실 검증
 - **Linear** → 직삽입 (구조화된 데이터)
 - **Notion** → 직삽입 (구조화된 데이터)
 - **Slack** → LLM 추출 (비구조 → 엔티티/관계)
-- **Obsidian** → LLM 추출 (비구조 → 엔티티/관계)
 
 **Source of Truth 체계**
 
 - **KG** = Source of Truth (정합성 기준)
-- **Obsidian** = 뷰어 + raw 드랍존 (사람이 읽고 편집)
+- **Obsidian** = 출력 전용 (시각화: KG → Obsidian 마크다운 뷰)
 - **VDB** = 보조 인덱스 (의미 검색 전용)
 
 ## 빠른 시작

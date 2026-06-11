@@ -6,7 +6,7 @@ func TestChunkFields(t *testing.T) {
 	c := Chunk{
 		ChunkID:      "chunk-1",
 		SourceNodeID: "node-1",
-		Source:       "obsidian",
+		Source:       "slack",
 		Content:     "This is a test chunk of text.",
 		Embedding:   []float32{0.1, 0.2, 0.3},
 		CreatedAt:   1700000000,
@@ -17,8 +17,8 @@ func TestChunkFields(t *testing.T) {
 	if c.ChunkID != "chunk-1" {
 		t.Errorf("ChunkID = %q, want %q", c.ChunkID, "chunk-1")
 	}
-	if c.Source != "obsidian" {
-		t.Errorf("Source = %q, want %q", c.Source, "obsidian")
+	if c.Source != "slack" {
+		t.Errorf("Source = %q, want %q", c.Source, "slack")
 	}
 	if c.Content == "" {
 		t.Error("Content should not be empty")

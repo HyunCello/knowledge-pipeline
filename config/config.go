@@ -37,13 +37,12 @@ type NERCfg struct {
 
 // Default workspace paths
 const (
-	DefaultDBRelPath          = "~/.hermes/plugins/hyuncello_kg/workspace/duckdb_kg.duckdb"
-	DefaultEmbedAPI           = "https://llm.arobot4all.dev/v1"
-	DefaultEmbedModel         = "KURE-v1"
-	DefaultDimension          = 1024
-	DefaultNERGlinerURL       = "http://localhost:9999"
-	DefaultNERKiwiURL         = "http://localhost:9998"
-	DefaultObsidianVaultPath  = "~/Library/Mobile Documents/iCloud~md~obsidian/Documents/HyunCello/HyunCello_WIKI/"
+	DefaultDBRelPath    = "~/.hermes/plugins/hyuncello_kg/workspace/duckdb_kg.duckdb"
+	DefaultEmbedAPI     = "https://llm.arobot4all.dev/v1"
+	DefaultEmbedModel   = "KURE-v1"
+	DefaultDimension    = 1024
+	DefaultNERGlinerURL = "http://localhost:9999"
+	DefaultNERKiwiURL   = "http://localhost:9998"
 )
 
 // Load reads configuration from YAML file and environment variables.

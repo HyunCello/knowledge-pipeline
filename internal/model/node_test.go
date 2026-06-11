@@ -10,7 +10,7 @@ func TestNodeFields(t *testing.T) {
 		Source:      "test",
 		Category:    "named_entity",
 		Confidence:  0.95,
-		Rank:        1,
+		Rank:        "preferred",
 		CreatedBy:   "tester",
 		SourceURI:   "https://example.com",
 		ValidFrom:   "2024-01-01",

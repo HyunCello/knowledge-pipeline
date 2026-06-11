@@ -12,7 +12,7 @@ type Node struct {
 	Source      string   `json:"source"`
 	Category    string   `json:"category"`
 	Confidence  float64  `json:"confidence"`
-	Rank        int      `json:"rank"`
+	Rank        string   `json:"rank"`
 	CreatedBy   string   `json:"created_by"`
 	SourceURI   string   `json:"source_uri"`
 	ValidFrom   string   `json:"valid_from"`

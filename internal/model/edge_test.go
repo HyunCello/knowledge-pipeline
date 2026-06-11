@@ -13,7 +13,7 @@ func TestEdgeFields(t *testing.T) {
 		Source:            "test",
 		Category:          "relation",
 		Confidence:        0.9,
-		Rank:              1,
+		Rank:              "preferred",
 		CreatedBy:         "tester",
 		SourceURI:         "https://example.com",
 		ValidFrom:         "2024-01-01",

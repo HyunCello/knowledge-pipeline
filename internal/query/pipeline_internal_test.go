@@ -34,27 +34,12 @@ func TestQueryPipeline_Integration(t *testing.T) {
 		t.Fatalf("UpsertEdge: %v", err)
 	}
 
-	// Create vdb table with the actual schema
-	_, err = gs.DB().Exec(`
-		CREATE TABLE IF NOT EXISTS vdb (
-			chunk_id        VARCHAR PRIMARY KEY,
-			source_node_id  VARCHAR,
-			source          VARCHAR,
-			content         TEXT,
-			embedding       FLOAT[1024],
-			created_at      BIGINT,
-			doc_id          VARCHAR,
-			chunk_index     INTEGER
-		)
-	`)
-	if err != nil {
-		t.Fatalf("create vdb table: %v", err)
-	}
+	// vdb table is auto-created by ensureSchema (created_at TIMESTAMP)
 
 	_, err = gs.DB().Exec(`
-		INSERT INTO vdb (chunk_id, source_node_id, source, content, created_at, doc_id, chunk_index) VALUES
-		('chunk-1', 'robot-1', 'doc-a', 'Autonomous robots can navigate using temperature sensors', 100, 'doc-a', 0),
-		('chunk-2', 'ai-1', 'doc-b', 'The solar system has eight planets', 101, 'doc-b', 0)
+		INSERT INTO vdb (chunk_id, source_node_id, source, content, doc_id, chunk_index) VALUES
+		('chunk-1', 'robot-1', 'doc-a', 'Autonomous robots can navigate using temperature sensors', 'doc-a', 0),
+		('chunk-2', 'ai-1', 'doc-b', 'The solar system has eight planets', 'doc-b', 0)
 	`)
 	if err != nil {
 		t.Fatalf("insert vdb data: %v", err)
@@ -122,22 +107,7 @@ func TestQueryPipeline_Integration(t *testing.T) {
 func TestQueryPipeline_EmptyDB(t *testing.T) {
 	gs := newTestGraphStore(t)
 
-	// Create vdb table (empty) with the actual schema
-	_, err := gs.DB().Exec(`
-		CREATE TABLE IF NOT EXISTS vdb (
-			chunk_id        VARCHAR PRIMARY KEY,
-			source_node_id  VARCHAR,
-			source          VARCHAR,
-			content         TEXT,
-			embedding       FLOAT[1024],
-			created_at      BIGINT,
-			doc_id          VARCHAR,
-			chunk_index     INTEGER
-		)
-	`)
-	if err != nil {
-		t.Fatalf("create vdb table: %v", err)
-	}
+	// vdb table is auto-created by ensureSchema (created_at TIMESTAMP)
 
 	pipeline := NewQueryPipeline(gs, nil, ModeGraph)
 

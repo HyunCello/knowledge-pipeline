@@ -33,7 +33,7 @@ func NewPipelineExtractor(glinerURL, kiwiURL string, lazyStart ...bool) *Pipelin
 		ls = lazyStart[0]
 	}
 	pe := &PipelineExtractor{
-		mecab: NewMecabExtractor(),
+		mecab: NewMecabExtractor(""),
 	}
 	if ls {
 		pe.gliner = NewGlinerExtractor(glinerURL)

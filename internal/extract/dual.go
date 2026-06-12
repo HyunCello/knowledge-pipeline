@@ -10,7 +10,7 @@ type DualExtractor struct {
 
 func NewDualExtractor(llmAPIBase, llmModel, llmAPIKey string) *DualExtractor {
 	return &DualExtractor{
-		mecab: NewMecabExtractor(),
+		mecab: NewMecabExtractor(""),
 		llm:   NewLLMExtractor(llmAPIBase, llmModel, llmAPIKey),
 	}
 }

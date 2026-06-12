@@ -273,7 +273,7 @@ Results are printed as JSON to stdout when --json is set.`,
 				ext := extract.NewPipelineExtractor(cfg.NER.GlinerURL, cfg.NER.KiwiURL)
 				result, err = ext.Extract(text)
 			case "mecab":
-				ext := extract.NewMecabExtractor()
+				ext := extract.NewMecabExtractor("")
 				result, err = ext.Extract(text)
 			case "llm":
 				ext := extract.NewLLMExtractor(cfg.Embedding.APIBase, cfg.Embedding.Model, cfg.Embedding.APIKey)

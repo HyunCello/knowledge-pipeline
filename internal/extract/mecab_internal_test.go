@@ -16,7 +16,7 @@ func skipIfNoMecab(t *testing.T) {
 func TestMeCabExtractor_BasicKorean(t *testing.T) {
 	skipIfNoMecab(t)
 
-	e := NewMecabExtractor()
+	e := NewMecabExtractor("")
 	result, err := e.Extract("박시형은 로봇축구 선수다")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -55,7 +55,7 @@ func TestMeCabExtractor_BasicKorean(t *testing.T) {
 func TestMeCabExtractor_MultipleEntities(t *testing.T) {
 	skipIfNoMecab(t)
 
-	e := NewMecabExtractor()
+	e := NewMecabExtractor("")
 	result, err := e.Extract("김철수와 이영희는 서울에서 만났다")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -75,7 +75,7 @@ func TestMeCabExtractor_MultipleEntities(t *testing.T) {
 func TestMeCabExtractor_NoEntity(t *testing.T) {
 	skipIfNoMecab(t)
 
-	e := NewMecabExtractor()
+	e := NewMecabExtractor("")
 	// Pure Korean general nouns — these are still nouns (NNG), so MeCab will extract them
 	result, err := e.Extract("사과 배 포도 감 귤")
 	if err != nil {
@@ -90,7 +90,7 @@ func TestMeCabExtractor_NoEntity(t *testing.T) {
 func TestMeCabExtractor_InvalidInput(t *testing.T) {
 	skipIfNoMecab(t)
 
-	e := NewMecabExtractor()
+	e := NewMecabExtractor("")
 
 	result, err := e.Extract("")
 	if err != nil {
@@ -224,7 +224,7 @@ func TestExtractPatterns(t *testing.T) {
 }
 
 func TestParseMeCabOutput(t *testing.T) {
-	e := NewMecabExtractor()
+	e := NewMecabExtractor("")
 
 	// Simulate MeCab output from mecab-ko-dic
 	output := `박시형	NNP,인명,T,박시형,*,*,*,*
@@ -265,7 +265,7 @@ EOS
 
 // 16. TestMeCabExtractor_ConfidenceField — MeCab 추출 결과의 Confidence=0, Tier=3 확인
 func TestMeCabExtractor_ConfidenceField(t *testing.T) {
-	e := NewMecabExtractor()
+	e := NewMecabExtractor("")
 
 	// Simulate MeCab output
 	output := `박시형	NNP,인명,T,박시형,*,*,*,*

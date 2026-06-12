@@ -2,45 +2,163 @@ package extract
 
 import (
 	"bytes"
-	"os/exec"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
 	"strings"
+	"time"
 	"unicode"
 )
 
-// MecabExtractor extracts entities using the MeCab morphological analyzer.
-// It calls the `mecab` binary as a subprocess and parses the output to find
-// nouns (NNG) and proper nouns (NNP). If MeCab is not available, it falls
-// back to a heuristic-based extraction.
+// MecabExtractor extracts entities via MeCab HTTP server (tier 3).
+// Falls back to heuristic extraction if the server is unavailable.
+//
+// Server endpoints (mecab-server on :9997):
+//   GET  /health
+//   POST /tokenize  {"text": "...", "format": "json"}
 type MecabExtractor struct {
-	minLen   int
-	mecabPath string // path to mecab binary; empty = auto-detect via PATH
+	baseURL    string
+	httpClient *http.Client
+	manager    *ServerManager
+	lazyStart  bool
+	minLen     int
 }
 
-// NewMecabExtractor creates a MecabExtractor that uses the mecab binary
-// found in the system PATH.
-func NewMecabExtractor() *MecabExtractor {
-	return &MecabExtractor{minLen: 2}
+// NewMecabExtractor creates a MeCab HTTP client.
+// baseURL defaults to "http://localhost:9997".
+func NewMecabExtractor(baseURL string) *MecabExtractor {
+	if baseURL == "" {
+		baseURL = "http://localhost:9997"
+	}
+	e := &MecabExtractor{
+		baseURL:    baseURL,
+		httpClient: &http.Client{Timeout: 10 * time.Second},
+		lazyStart:  true,
+		minLen:     2,
+	}
+	e.manager = NewServerManager(ServerConfig{
+		Name:     "mecab",
+		BaseURL:  baseURL,
+		StartCmd: "launchctl kickstart gui/$(id -u)/com.hyuncello.mecab-server",
+		MaxWait:  30 * time.Second,
+	})
+	return e
 }
 
-// NewMecabExtractorWithPath creates a MecabExtractor with an explicit mecab binary path.
-// If the path does not exist, Extract will fall back to heuristics.
+// NewMecabExtractorWithPath creates a MecabExtractor with a custom baseURL
+// and disables lazy start (for testing).
 func NewMecabExtractorWithPath(mecabPath string) *MecabExtractor {
-	return &MecabExtractor{minLen: 2, mecabPath: mecabPath}
+	return &MecabExtractor{
+		baseURL:    mecabPath,
+		httpClient: &http.Client{Timeout: 10 * time.Second},
+		lazyStart:  false,
+		minLen:     2,
+	}
 }
 
 func (e *MecabExtractor) Name() string { return "mecab" }
 
-// Extract runs MeCab on the input text and collects nouns/proper nouns.
-// Falls back to heuristic extraction if MeCab is unavailable.
+// Extract calls the MeCab server to extract noun entities.
+// Falls back to heuristic extraction if the server is unavailable.
 func (e *MecabExtractor) Extract(text string) (*ExtractResult, error) {
 	if text == "" {
 		return &ExtractResult{Method: "mecab"}, nil
 	}
 
-	entities := e.extractWithMeCab(text)
-	if entities == nil {
-		// MeCab not available — use heuristic fallback
-		entities = e.extractHeuristic(text)
+	result, err := e.doExtract(text)
+	if err == nil {
+		return result, nil
+	}
+
+	// Connection failure — try lazy start
+	if e.lazyStart && e.manager != nil {
+		log.Printf("[mecab] server call failed: %v — attempting lazy start", err)
+		if startErr := e.manager.EnsureRunning(context.Background()); startErr != nil {
+			log.Printf("[mecab] lazy start failed: %v — using heuristic fallback", startErr)
+			return &ExtractResult{
+				Entities: e.extractHeuristic(text),
+				Method:   "mecab",
+				Count:    0,
+			}, nil
+		}
+		// Retry once after server is up
+		result, err = e.doExtract(text)
+		if err == nil {
+			return result, nil
+		}
+	}
+
+	// Server unavailable — heuristic fallback
+	log.Printf("[mecab] server unavailable: %v — using heuristic fallback", err)
+	entities := e.extractHeuristic(text)
+	return &ExtractResult{
+		Entities: entities,
+		Method:   "mecab",
+		Count:    len(entities),
+	}, nil
+}
+
+func (e *MecabExtractor) doExtract(text string) (*ExtractResult, error) {
+	reqBody := map[string]any{"text": text, "format": "json"}
+	body, _ := json.Marshal(reqBody)
+
+	req, err := http.NewRequest("POST", e.baseURL+"/tokenize", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("mecab request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := e.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("mecab call %s: %w", e.baseURL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		respBody, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("mecab HTTP %d: %s", resp.StatusCode, string(respBody[:min(len(respBody), 200)]))
+	}
+
+	var data struct {
+		Tokens []struct {
+			Form string `json:"form"`
+			Tag  string `json:"tag"`
+		} `json:"tokens"`
+		ElapsedMs float64 `json:"elapsed_ms"`
+		Error     string  `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return nil, fmt.Errorf("mecab decode: %w", err)
+	}
+	if data.Error != "" {
+		return nil, fmt.Errorf("mecab error: %s", data.Error)
+	}
+
+	entities := make([]Entity, 0)
+	seen := make(map[string]bool)
+	for _, tok := range data.Tokens {
+		if !isNounTag(tok.Tag) {
+			continue
+		}
+		if len([]rune(tok.Form)) < e.minLen {
+			continue
+		}
+		if seen[tok.Form] {
+			continue
+		}
+		seen[tok.Form] = true
+
+		entityType := nounType(tok.Tag)
+		entities = append(entities, Entity{
+			Name:       tok.Form,
+			Type:       entityType,
+			Source:     "mecab",
+			Confidence: 0, // PipelineExtractor will assign via mecabConfidence()
+			Tier:       3,
+		})
 	}
 
 	return &ExtractResult{
@@ -50,150 +168,8 @@ func (e *MecabExtractor) Extract(text string) (*ExtractResult, error) {
 	}, nil
 }
 
-// extractWithMeCab invokes the mecab subprocess and parses the output.
-// Returns nil if MeCab is not available or fails.
-func (e *MecabExtractor) extractWithMeCab(text string) []Entity {
-	mecabBin := e.mecabPath
-	if mecabBin == "" {
-		mecabBin = "mecab"
-	}
+// --- Heuristic fallback (when mecab-server is unavailable) ---
 
-	// Check if mecab is reachable
-	if e.mecabPath == "" {
-		if _, err := exec.LookPath("mecab"); err != nil {
-			return nil
-		}
-	}
-
-	cmd := exec.Command(mecabBin)
-	cmd.Stdin = strings.NewReader(text)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		return nil
-	}
-
-	return e.parseMeCabOutput(stdout.String())
-}
-
-// parseMeCabOutput parses MeCab's default ChaSen-style output.
-// Each line: surface\tpos,subtype,...  or "EOS"
-// Korean (mecab-ko-dic) tags: NNG=일반명사, NNP=고유명사
-// Japanese (mecab-ipadic) tags: 명사 general/subtype patterns
-func (e *MecabExtractor) parseMeCabOutput(output string) []Entity {
-	var entities []Entity
-	seen := make(map[string]bool)
-
-	lines := strings.Split(output, "\n")
-	for _, line := range lines {
-		line = strings.TrimRight(line, "\r")
-		if line == "" || line == "EOS" {
-			continue
-		}
-
-		// Format: surface\tfeature
-		parts := strings.SplitN(line, "\t", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		surface := parts[0]
-		feature := parts[1]
-
-		if !isNounTag(feature) {
-			continue
-		}
-
-		// Filter: minimum length in runes
-		if len([]rune(surface)) < e.minLen {
-			continue
-		}
-
-		// Deduplicate
-		if seen[surface] {
-			continue
-		}
-		seen[surface] = true
-
-		entityType := nounType(feature)
-		entities = append(entities, Entity{
-			Name:       surface,
-			Type:       entityType,
-			Source:     "mecab",
-			Confidence: 0, // PipelineExtractor will assign via mecabConfidence()
-			Tier:       3,
-		})
-	}
-
-	return entities
-}
-
-// isNounTag checks if the MeCab feature string indicates a noun.
-// Supports both Korean (mecab-ko-dic) and Japanese (ipadic) tag formats.
-func isNounTag(feature string) bool {
-	fields := strings.Split(feature, ",")
-	if len(fields) == 0 {
-		return false
-	}
-	pos := fields[0]
-	subtype := ""
-	if len(fields) > 1 {
-		subtype = fields[1]
-	}
-
-	// Korean mecab-ko-dic: NNG (일반명사), NNP (고유명사)
-	if pos == "NNG" || pos == "NNP" {
-		return true
-	}
-
-	// Japanese mecab-ipadic: 명사
-	if pos == "명사" {
-		return true
-	}
-
-	// Some dictionaries use "Noun" or "명사" with subtypes
-	if pos == "Noun" {
-		return true
-	}
-
-	// Korean mecab-ko-dic can also have compound tags
-	// e.g., "NNG,*,T,로봇,*,*,*,*"
-	_ = subtype
-	return false
-}
-
-// nounType maps the MeCab feature to an entity type string.
-func nounType(feature string) string {
-	fields := strings.Split(feature, ",")
-	if len(fields) == 0 {
-		return "noun"
-	}
-	pos := fields[0]
-
-	switch pos {
-	case "NNP":
-		// Proper noun — check mecab-ko-dic subtype for finer classification
-		if len(fields) > 1 {
-			switch fields[1] {
-			case "인명":
-				return "person"
-			case "지명":
-				return "location"
-			case "조직":
-				return "organization"
-			}
-		}
-		return "proper_noun"
-	case "NNG":
-		return "common_noun"
-	default:
-		return "noun"
-	}
-}
-
-// extractHeuristic is the fallback when MeCab is not available.
-// It uses simple pattern-based extraction.
 func (e *MecabExtractor) extractHeuristic(text string) []Entity {
 	var entities []Entity
 	seen := make(map[string]bool)
@@ -234,7 +210,119 @@ func (e *MecabExtractor) extractHeuristic(text string) []Entity {
 	return entities
 }
 
-// --- Keep the existing helper functions for heuristic fallback ---
+// --- MeCab POS tag classification (legacy feature-string + server tag) ---
+
+// isNounTag returns true for noun-like MeCab features.
+// Accepts both full feature strings ("NNG,*,T,로봇,*,*,*,*") and bare POS tags ("NNG", "Noun").
+func isNounTag(feature string) bool {
+	if feature == "" {
+		return false
+	}
+	// Bare POS tag from server
+	if !strings.Contains(feature, ",") {
+		switch feature {
+		case "NNG", "NNP", "NNBC", "NR", "Noun", "명사":
+			return true
+		default:
+			return false
+		}
+	}
+	// Full MeCab feature string — first comma-separated field is POS tag
+	pos := strings.SplitN(feature, ",", 2)[0]
+	switch pos {
+	case "NNG", "NNP", "NNBC", "NR", "명사", "Noun":
+		return true
+	default:
+		return false
+	}
+}
+
+// nounType maps a MeCab feature to an entity type.
+// Accepts both full feature strings and bare POS tags.
+func nounType(feature string) string {
+	if feature == "" {
+		return "noun"
+	}
+
+	// Bare POS tag from server — no semantic sub-type available
+	if !strings.Contains(feature, ",") {
+		switch feature {
+		case "NNP":
+			return "proper_noun"
+		case "NNG":
+			return "common_noun"
+		default:
+			return "noun"
+		}
+	}
+
+	// Full MeCab feature string: "POS,semantic,*,surface,*,*,*,*"
+	parts := strings.Split(feature, ",")
+	pos := parts[0]
+
+	if pos == "NNP" && len(parts) >= 2 {
+		semantic := parts[1]
+		switch semantic {
+		case "인명":
+			return "person"
+		case "지명":
+			return "location"
+		case "조직":
+			return "organization"
+		}
+	}
+
+	switch pos {
+	case "NNP":
+		return "proper_noun"
+	case "NNG", "명사":
+		return "common_noun"
+	default:
+		return "noun"
+	}
+}
+
+// parseMeCabOutput parses raw MeCab stdout into entities.
+// Kept for backward compatibility and testing — the server mode returns pre-parsed JSON.
+func (e *MecabExtractor) parseMeCabOutput(output string) []Entity {
+	var entities []Entity
+	seen := make(map[string]bool)
+
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line == "EOS" {
+			continue
+		}
+		parts := strings.SplitN(line, "	", 2)
+		if len(parts) < 2 {
+			continue
+		}
+		surface := parts[0]
+		feature := parts[1]
+
+		if !isNounTag(feature) {
+			continue
+		}
+		if len([]rune(surface)) < e.minLen {
+			continue
+		}
+		if seen[surface] {
+			continue
+		}
+		seen[surface] = true
+
+		entityType := nounType(feature)
+		entities = append(entities, Entity{
+			Name:       surface,
+			Type:       entityType,
+			Source:     "mecab",
+			Confidence: 0,
+			Tier:       3,
+		})
+	}
+
+	return entities
+}
 
 // extractKoreanRuns extracts runs of Korean characters (2+ runes).
 func extractKoreanRuns(text string) []string {
@@ -272,7 +360,6 @@ func extractCapitalized(text string) []Entity {
 		if len(f) >= 2 {
 			runes := []rune(f)
 			if unicode.IsUpper(runes[0]) && len(runes) > 1 {
-				// Check if it's mostly alphabetic
 				alphaCount := 0
 				for _, r := range runes {
 					if unicode.IsLetter(r) {
@@ -299,7 +386,6 @@ func extractPatterns(text string) []Entity {
 	var entities []Entity
 	fields := strings.Fields(text)
 	for _, f := range fields {
-		// Version patterns: v0.1.0, 0.1.0, etc.
 		if strings.HasPrefix(f, "v") && len(f) > 1 {
 			entities = append(entities, Entity{
 				Name:       f,

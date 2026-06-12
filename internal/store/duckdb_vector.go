@@ -106,13 +106,13 @@ func (s *DuckDBVectorStore) SearchByEmbedding(embedding []float32, topK int) ([]
 	query := fmt.Sprintf(`
 		SELECT chunk_id, source_node_id, source, content,
 			created_at, doc_id, chunk_index,
-			array_cosine_similarity(embedding, %s::FLOAT[%d]) as score
+			array_cosine_similarity(embedding, $1::FLOAT[%d]) as score
 		FROM vdb
 		ORDER BY score DESC
-		LIMIT %d
-	`, string(arrJSON), s.dimension, topK)
+		LIMIT $2
+	`, s.dimension)
 
-	rows, err := s.db.Query(query)
+	rows, err := s.db.Query(query, string(arrJSON), topK)
 	if err != nil {
 		return nil, fmt.Errorf("vector search: %w", err)
 	}
@@ -168,8 +168,8 @@ func (s *DuckDBVectorStore) Search(query string, topK int) ([]model.SearchResult
 // Upsert inserts or updates a chunk in the vector store.
 func (s *DuckDBVectorStore) Upsert(chunk *model.Chunk) error {
 	arrJSON, _ := json.Marshal(chunk.Embedding)
-	_, err := s.db.Exec(`INSERT INTO vdb (chunk_id, source_node_id, source, content, embedding, created_at, doc_id, chunk_index)
-		VALUES ($1, $2, $3, $4, $5::FLOAT[1024], $6, $7, $8)
+	query := fmt.Sprintf(`INSERT INTO vdb (chunk_id, source_node_id, source, content, embedding, created_at, doc_id, chunk_index)
+		VALUES ($1, $2, $3, $4, $5::FLOAT[%d], $6, $7, $8)
 		ON CONFLICT (chunk_id) DO UPDATE SET
 			source_node_id=excluded.source_node_id,
 			source=excluded.source,
@@ -177,7 +177,8 @@ func (s *DuckDBVectorStore) Upsert(chunk *model.Chunk) error {
 			embedding=excluded.embedding,
 			created_at=excluded.created_at,
 			doc_id=excluded.doc_id,
-			chunk_index=excluded.chunk_index`,
+			chunk_index=excluded.chunk_index`, s.dimension)
+	_, err := s.db.Exec(query,
 		chunk.ChunkID, chunk.SourceNodeID, chunk.Source, chunk.Content,
 		string(arrJSON), chunk.CreatedAt, chunk.DocID, chunk.ChunkIndex)
 	return err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/hyuncello/kg/internal/model"
 	"github.com/hyuncello/kg/internal/store"
@@ -189,6 +190,13 @@ func (si *SlackIngester) Ingest(ctx context.Context, gs store.GraphStore) (*Slac
 		if err != nil {
 			log.Printf("[slack] Error upserting node %s (type=%s src=%s desc_len=%d prov_len=%d): %v",
 				n.NodeID, n.EntityType, n.Source, len(n.Description), len(n.Provenance), err)
+			// Debug: dump actual field values for first 5 errors
+			if result.Errors < 5 {
+				log.Printf("[slack]   DEBUG desc=%q", n.Description)
+				log.Printf("[slack]   DEBUG prov=%q", n.Provenance)
+				log.Printf("[slack]   DEBUG aliases=%v", n.Aliases)
+				log.Printf("[slack]   DEBUG sourceURI=%q rank=%q createdBy=%q", n.SourceURI, n.Rank, n.CreatedBy)
+			}
 			result.Errors++
 			continue
 		}
@@ -219,12 +227,23 @@ func (si *SlackIngester) Ingest(ctx context.Context, gs store.GraphStore) (*Slac
 	return result, nil
 }
 
-// filterChannels filters the channel list by channelIDs if specified.
-func (si *SlackIngester) filterChannels(all []SlackChannel) []SlackChannel {
-	if len(si.channelIDs) == 0 {
-		return all
-	}
+// socialFunPrefixes lists channel name prefixes for social/fun channels to skip.
+var socialFunPrefixes = []string{"99_social-fun", "social-", "잡담", "random", "dogfooding"}
 
+// isSocialFunChannel checks if a channel name matches social-fun patterns.
+func isSocialFunChannel(name string) bool {
+	lower := strings.ToLower(name)
+	for _, prefix := range socialFunPrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// filterChannels filters the channel list by channelIDs if specified,
+// and always excludes social-fun channels.
+func (si *SlackIngester) filterChannels(all []SlackChannel) []SlackChannel {
 	idSet := make(map[string]bool)
 	for _, id := range si.channelIDs {
 		idSet[id] = true
@@ -232,18 +251,57 @@ func (si *SlackIngester) filterChannels(all []SlackChannel) []SlackChannel {
 
 	var filtered []SlackChannel
 	for _, ch := range all {
-		if idSet[ch.ID] || idSet[ch.Name] {
-			filtered = append(filtered, ch)
+		// Always skip social-fun channels
+		if isSocialFunChannel(ch.Name) {
+			continue
 		}
+		// If channelIDs specified, only include matching channels
+		if len(si.channelIDs) > 0 {
+			if !idSet[ch.ID] && !idSet[ch.Name] {
+				continue
+			}
+		}
+		filtered = append(filtered, ch)
 	}
 	return filtered
 }
 
 // shouldSkipMessage returns true for messages that should be excluded from ingest.
 func shouldSkipMessage(msg SlackMessage) bool {
+	// 1. Subtype-based skips
 	switch msg.SubType {
-	case "channel_join", "channel_leave", "message_deleted":
+	case "channel_join", "channel_leave", "message_deleted", "bot_message":
 		return true
+	}
+
+	// 2. Very short messages (reactions, exclamations, emojis)
+	if len(strings.TrimSpace(msg.Text)) <= 10 {
+		return true
+	}
+
+	// 3. URL-only messages (entire text is just a URL with optional whitespace)
+	trimmed := strings.TrimSpace(msg.Text)
+	if isURLOnly(trimmed) {
+		return true
+	}
+
+	return false
+}
+
+// isURLOnly checks if the text is just a URL (http/https) with optional trailing whitespace.
+func isURLOnly(text string) bool {
+	if text == "" {
+		return false
+	}
+	// Check if text starts with http:// or https:// and has no non-URL content after
+	lower := strings.ToLower(text)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		// After the URL, there should be nothing but whitespace
+		// Find end of URL (no spaces inside a URL, but may have trailing text)
+		fields := strings.Fields(text)
+		if len(fields) == 1 {
+			return true
+		}
 	}
 	return false
 }

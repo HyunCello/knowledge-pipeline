@@ -29,6 +29,7 @@ It reads raw documents, chunks them, computes embeddings, and inserts
 into the DuckDB vdb table.
 
 Sources:
+  - kg:       Read from KG nodes (produces VDB from existing KG data)
   - slack:    Read from Slack API (Phase 2 — not yet implemented)
   - linear:   Read from Linear API (Phase 2 — not yet implemented)
   - notion:   Read from Notion API (Phase 2 — not yet implemented)
@@ -57,19 +58,20 @@ Sources:
 
 			// Validate source
 			validSources := map[string]bool{
+				"kg":     true,
 				"slack":  true,
 				"linear": true,
 				"notion": true,
 				"all":    true,
 			}
 			if !validSources[flagSource] {
-				return fmt.Errorf("invalid source %q: must be one of slack, linear, notion, all", flagSource)
+				return fmt.Errorf("invalid source %q: must be one of kg, slack, linear, notion, all", flagSource)
 			}
 
 			// Determine which sources to process
 			sourceList := []string{flagSource}
 			if flagSource == "all" {
-				sourceList = []string{"slack", "linear", "notion"}
+				sourceList = []string{"kg", "slack", "linear", "notion"}
 			}
 
 			// Create reindexer
@@ -91,6 +93,14 @@ Sources:
 			var ingesters []reindex.Ingester
 			for _, src := range sourceList {
 				switch src {
+				case "kg":
+					kgIng, err := reindex.NewKGIngester(dbPath)
+					if err != nil {
+						return fmt.Errorf("create kg ingester: %w", err)
+					}
+					defer kgIng.Close()
+					ingesters = append(ingesters, kgIng)
+
 				case "slack":
 					token := os.Getenv("SLACK_USER_TOKEN")
 					if token == "" {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/ingest"
 	"github.com/hyuncello/kg/internal/store"
 	"github.com/spf13/cobra"
@@ -102,8 +103,11 @@ func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, db
 
 	// Need GraphStore for actual writes
 	if dbPath == "" {
-		home, _ := os.UserHomeDir()
-		dbPath = home + "/.hermes/plugins/hyuncello_kg/hyuncello_kg.duckdb"
+		cfg, err := config.Load("")
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
+		dbPath = cfg.DBPath
 	}
 
 	gs, err := store.NewDuckDBGraphStore(dbPath)
@@ -160,8 +164,11 @@ func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, 
 
 	// Need GraphStore for actual writes
 	if dbPath == "" {
-		home, _ := os.UserHomeDir()
-		dbPath = home + "/.hermes/plugins/hyuncello_kg/hyuncello_kg.duckdb"
+		cfg, err := config.Load("")
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
+		dbPath = cfg.DBPath
 	}
 
 	gs, err := store.NewDuckDBGraphStore(dbPath)
@@ -223,8 +230,11 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 
 	// Need GraphStore for actual writes
 	if dbPath == "" {
-		home, _ := os.UserHomeDir()
-		dbPath = home + "/.hermes/plugins/hyuncello_kg/hyuncello_kg.duckdb"
+		cfg, err := config.Load("")
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
+		dbPath = cfg.DBPath
 	}
 
 	gs, err := store.NewDuckDBGraphStore(dbPath)

@@ -96,8 +96,8 @@ func (r *Reindexer) Run(ingesters []Ingester) error {
 			for i := 0; i < limit; i++ {
 				c := chunks[i]
 				preview := c.Content
-				if len(preview) > 120 {
-					preview = preview[:120] + "..."
+				if len([]rune(preview)) > 120 {
+					preview = string([]rune(preview)[:120]) + "..."
 				}
 				fmt.Printf("  chunk[%d] doc=%s idx=%d len=%d: %s\n",
 					i, c.DocID, c.ChunkIndex, len(c.Content), preview)

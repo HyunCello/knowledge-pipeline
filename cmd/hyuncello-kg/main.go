@@ -7,6 +7,7 @@ import (
 
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/extract"
+	"github.com/hyuncello/kg/internal/model"
 	"github.com/hyuncello/kg/internal/query"
 	"github.com/hyuncello/kg/internal/store"
 	"github.com/spf13/cobra"
@@ -301,23 +302,88 @@ Results are printed as JSON to stdout when --json is set.`,
 	extractCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
 	extractCmd.Flags().StringVar(&flagExtractMode, "mode", "pipeline", "Extraction mode: pipeline|mecab|llm")
 
-	// --- alembic ---
-	alembicCmd := &cobra.Command{
-		Use:   "alembic [user-text]",
-		Short: "Extract entities from conversation and insert into KG",
-		Args:  cobra.MinimumNArgs(1),
+	// --- insert ---
+	var (
+		flagInsType        string
+		flagInsDesc        string
+		flagInsSource      string
+		flagInsRelSource   string
+		flagInsRelTarget   string
+		flagInsRelType     string
+		flagInsConfidence  float64
+	)
+	insertCmd := &cobra.Command{
+		Use:   "insert [entity-name]",
+		Short: "Insert or update an entity (and optional relation) into KG",
+		Long: `Insert a node into the knowledge graph. If a relation is specified,
+an edge is also created. Existing nodes are updated (upsert).
+
+Examples:
+  hyuncello-kg insert "김유현" --type person --desc "SW2 팀장"
+  hyuncello-kg insert "Alice" --type project --rel-source "Alice" --rel-target "김유현" --rel-type "member_of"`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			text := args[0]
+			entityName := args[0]
 			cfg, err := config.Load("")
 			if err != nil {
 				return fmt.Errorf("load config: %w", err)
 			}
+			dbPath := cfg.DBPath
+			if flagDBPath != "" {
+				dbPath = flagDBPath
+			}
 
-			// Extract
-			ext := extract.NewPipelineExtractor(cfg.NER.GlinerURL, cfg.NER.KiwiURL)
-			result, err := ext.Extract(text)
+			gs, err := store.NewDuckDBGraphStore(dbPath)
 			if err != nil {
-				return fmt.Errorf("extract: %w", err)
+				return fmt.Errorf("open graph store: %w", err)
+			}
+			defer gs.Close()
+
+			// --- Upsert node ---
+			node := &model.Node{
+				NodeID:     entityName,
+				EntityType: flagInsType,
+				Description: flagInsDesc,
+				Source:      flagInsSource,
+				Confidence: flagInsConfidence,
+				Rank:       "normal",
+				CreatedBy:  "hyuncello-kg-cli",
+			}
+			if node.EntityType == "" {
+				node.EntityType = "unknown"
+			}
+			if node.Source == "" {
+				node.Source = "manual"
+			}
+
+			created, err := gs.UpsertNode(node)
+			if err != nil {
+				return fmt.Errorf("upsert node: %w", err)
+			}
+
+			result := map[string]any{
+				"entity":  entityName,
+				"created": created,
+				"type":    node.EntityType,
+			}
+
+			// --- Upsert edge (optional) ---
+			if flagInsRelSource != "" && flagInsRelTarget != "" && flagInsRelType != "" {
+				edgeID := fmt.Sprintf("%s|%s|%s", flagInsRelSource, flagInsRelType, flagInsRelTarget)
+				edge := &model.Edge{
+					EdgeID:   edgeID,
+					SourceID: flagInsRelSource,
+					TargetID: flagInsRelTarget,
+					Relation: flagInsRelType,
+					Source:   node.Source,
+					Weight:   node.Confidence,
+				}
+				edgeCreated, err := gs.UpsertEdge(edge)
+				if err != nil {
+					return fmt.Errorf("upsert edge: %w", err)
+				}
+				result["edge_created"] = edgeCreated
+				result["relation"] = flagInsRelType
 			}
 
 			if flagJSON {
@@ -326,16 +392,118 @@ Results are printed as JSON to stdout when --json is set.`,
 				return enc.Encode(result)
 			}
 
-			fmt.Printf("alembic: extracted %d entities (method=%s)\n", result.Count, result.Method)
-			for i, e := range result.Entities {
+			action := "updated"
+			if created {
+				action = "created"
+			}
+			fmt.Printf("Node %q %s (type=%s)\n", entityName, action, node.EntityType)
+			if flagInsRelSource != "" && flagInsRelTarget != "" {
+				fmt.Printf("Edge: %s —%s→ %s\n", flagInsRelSource, flagInsRelType, flagInsRelTarget)
+			}
+			return nil
+		},
+	}
+	insertCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
+	insertCmd.Flags().StringVar(&flagDBPath, "db", "", "Override DuckDB path")
+	insertCmd.Flags().StringVar(&flagInsType, "type", "", "Entity type (person/organization/tech/concept...)")
+	insertCmd.Flags().StringVar(&flagInsDesc, "desc", "", "Entity description")
+	insertCmd.Flags().StringVar(&flagInsSource, "source", "", "Data source (slack/linear/notion/manual...)")
+	insertCmd.Flags().StringVar(&flagInsRelSource, "rel-source", "", "Relation source entity (for edge)")
+	insertCmd.Flags().StringVar(&flagInsRelTarget, "rel-target", "", "Relation target entity (for edge)")
+	insertCmd.Flags().StringVar(&flagInsRelType, "rel-type", "", "Relation type (for edge)")
+	insertCmd.Flags().Float64Var(&flagInsConfidence, "confidence", 0.5, "Confidence score (0.0-1.0)")
+
+	// --- alembic ---
+	alembicCmd := &cobra.Command{
+		Use:   "alembic [user-text]",
+		Short: "Extract entities from conversation and insert into KG",
+		Long: `Full pipeline: NER extraction → entity dedup → KG upsert.
+Runs the 3-tier NER pipeline on the input text, converts extracted
+entities to KG nodes, and upserts them into DuckDB.`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			text := args[0]
+			cfg, err := config.Load("")
+			if err != nil {
+				return fmt.Errorf("load config: %w", err)
+			}
+			dbPath := cfg.DBPath
+			if flagDBPath != "" {
+				dbPath = flagDBPath
+			}
+
+			// Step 1: Extract
+			ext := extract.NewPipelineExtractor(cfg.NER.GlinerURL, cfg.NER.KiwiURL)
+			extResult, err := ext.Extract(text)
+			if err != nil {
+				return fmt.Errorf("extract: %w", err)
+			}
+
+			if extResult.Count == 0 {
+				if flagJSON {
+					enc := json.NewEncoder(os.Stdout)
+					enc.SetIndent("", "  ")
+					return enc.Encode(map[string]any{"extracted": 0, "inserted": 0})
+				}
+				fmt.Println("alembic: no entities extracted")
+				return nil
+			}
+
+			// Step 2: Convert entities → nodes + upsert
+			gs, err := store.NewDuckDBGraphStore(dbPath)
+			if err != nil {
+				return fmt.Errorf("open graph store: %w", err)
+			}
+			defer gs.Close()
+
+			inserted := 0
+			updated := 0
+			for _, e := range extResult.Entities {
+				node := &model.Node{
+					NodeID:      e.Name,
+					EntityType:  e.Type,
+					Description: e.Description,
+					Source:      e.Source,
+					Confidence:  e.Confidence,
+					Rank:        "normal",
+					CreatedBy:   "alembic",
+				}
+				created, err := gs.UpsertNode(node)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "alembic: upsert %q failed: %v\n", e.Name, err)
+					continue
+				}
+				if created {
+					inserted++
+				} else {
+					updated++
+				}
+			}
+
+			if flagJSON {
+				enc := json.NewEncoder(os.Stdout)
+				enc.SetIndent("", "  ")
+				return enc.Encode(map[string]any{
+					"extracted": extResult.Count,
+					"inserted":  inserted,
+					"updated":   updated,
+					"method":    extResult.Method,
+					"entities":  extResult.Entities,
+				})
+			}
+
+			fmt.Printf("alembic: extracted %d → inserted %d, updated %d (method=%s)\n",
+				extResult.Count, inserted, updated, extResult.Method)
+			for i, e := range extResult.Entities {
 				fmt.Printf("%d. [%s] %s\n", i+1, e.Type, e.Name)
 			}
 			return nil
 		},
 	}
 	alembicCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
+	alembicCmd.Flags().StringVar(&flagDBPath, "db", "", "Override DuckDB path")
 
-	rootCmd.AddCommand(versionCmd, queryCmd, statsCmd, hopCmd, getNodeCmd, extractCmd, newIngestCmd(), alembicCmd, newReindexCmd())
+	rootCmd.AddCommand(versionCmd, queryCmd, statsCmd, hopCmd, getNodeCmd, extractCmd, insertCmd, newIngestCmd(), alembicCmd, newReindexCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)

@@ -133,9 +133,26 @@ class HyuncelloKGMemoryProvider:
 
             elif tool_name == "kg_insert":
                 entity_name = args.get("entity_name", "")
-                # Go extract 서브커맨드가 향후 지원
-                # 임시: hop/get-node로 존재 확인만
-                return json.dumps({"success": True, "entity": entity_name, "note": "insert via Go pending"}, ensure_ascii=False)
+                entity_type = args.get("entity_type", "unknown")
+                description = args.get("description", "")
+                rel_source = args.get("relation_source", "")
+                rel_target = args.get("relation_target", "")
+                rel_type = args.get("relation_type", "")
+
+                cmd_args = ["insert", entity_name, "--json",
+                           "--type", entity_type,
+                           "--source", "hermes"]
+                if description:
+                    cmd_args += ["--desc", description]
+                if rel_source and rel_target and rel_type:
+                    cmd_args += ["--rel-source", rel_source,
+                                "--rel-target", rel_target,
+                                "--rel-type", rel_type]
+
+                result = self._go_call(*cmd_args)
+                if result is None:
+                    return json.dumps({"error": "KG 삽입 실패"}, ensure_ascii=False)
+                return json.dumps(result, ensure_ascii=False)
 
             elif tool_name == "kg_factcheck":
                 entity_name = args.get("entity_name", "")
@@ -199,12 +216,12 @@ class HyuncelloKGMemoryProvider:
         if not user_content or len(user_content.strip()) < 5:
             return
 
-        # Go extract 서브커맨드가 구현되면 여기서 subprocess 호출
+        # Go alembic 서브커맨드: extract → insert 전체 파이프라인
         def _do_sync():
             try:
-                result = self._go_call("extract", user_content, "--json")
+                result = self._go_call("alembic", user_content, "--json")
                 if result:
-                    logger.info(f"alembic: Go extract 결과 = {result}")
+                    logger.info(f"alembic: extracted={result.get('extracted',0)}, inserted={result.get('inserted',0)}, updated={result.get('updated',0)}")
             except Exception as e:
                 logger.error(f"alembic 오류: {e}")
 

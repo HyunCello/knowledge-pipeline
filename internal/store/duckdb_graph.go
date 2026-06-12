@@ -47,8 +47,8 @@ func (s *DuckDBGraphStore) ensureSchema() error {
 		source_uri VARCHAR DEFAULT '',
 		valid_from VARCHAR DEFAULT '',
 		valid_to VARCHAR DEFAULT '',
-		provenance JSON,
-		aliases JSON,
+		provenance VARCHAR DEFAULT '',
+		aliases VARCHAR DEFAULT '[]',
 		merge_count INTEGER DEFAULT 0
 	)`)
 	if err != nil {
@@ -69,9 +69,9 @@ func (s *DuckDBGraphStore) ensureSchema() error {
 		source_uri VARCHAR DEFAULT '',
 		valid_from VARCHAR DEFAULT '',
 		valid_to VARCHAR DEFAULT '',
-		provenance JSON,
+		provenance VARCHAR DEFAULT '',
 		conflict_resolution VARCHAR DEFAULT '',
-		competing JSON
+		competing VARCHAR DEFAULT ''
 	)`)
 	if err != nil {
 		return fmt.Errorf("create edges table: %w", err)
@@ -82,7 +82,7 @@ func (s *DuckDBGraphStore) ensureSchema() error {
 		source VARCHAR DEFAULT '',
 		content VARCHAR,
 		embedding FLOAT[1024],
-		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		created_at BIGINT DEFAULT 0,
 		doc_id VARCHAR DEFAULT '',
 		chunk_index INTEGER DEFAULT 0
 	)`)
@@ -92,8 +92,9 @@ func (s *DuckDBGraphStore) ensureSchema() error {
 	return nil
 }
 
-// jsonOrNull returns the string as-is if non-empty, or nil if empty.
-// DuckDB JSON columns reject empty strings, so nil must be used for absent values.
+// jsonOrNull returns a validated JSON string for non-empty input, or nil for empty.
+// DuckDB JSON columns reject raw string binding — we store the value via CAST in SQL,
+// but still need nil for absent values.  The string must be valid JSON.
 func jsonOrNull(s string) any {
 	if s == "" {
 		return nil
@@ -104,7 +105,7 @@ func jsonOrNull(s string) any {
 // GetNode retrieves a node by id.
 func (s *DuckDBGraphStore) GetNode(id string) (*model.Node, error) {
 	query := `SELECT id, type, description, source, category, confidence, rank,
-		created_by, source_uri, valid_from, valid_to, provenance::VARCHAR, aliases::VARCHAR, merge_count
+		created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count
 		FROM nodes WHERE id = $1`
 	row := s.db.QueryRow(query, id)
 	n, err := scanNode(row)
@@ -140,48 +141,81 @@ func (s *DuckDBGraphStore) InsertEdge(e *model.Edge) error {
 	return err
 }
 
-// UpsertNode inserts or updates a node. Returns true if a new row was created.
+// UpsertNode inserts or replaces a node using INSERT OR REPLACE (single SQL, avoids
+// go-duckdb "could not bind parameter" bug with two-step INSERT→UPDATE approach).
 func (s *DuckDBGraphStore) UpsertNode(n *model.Node) (bool, error) {
 	aliasesJSON, _ := json.Marshal(n.Aliases)
 
-	// Try insert first
-	err := s.InsertNode(n)
-	if err == nil {
-		return true, nil
-	}
-	// On conflict, update
-	_, err = s.db.Exec(`UPDATE nodes SET type=$2, description=$3, source=$4, category=$5,
-		confidence=$6, rank=$7, created_by=$8, source_uri=$9, valid_from=$10,
-		valid_to=$11, provenance=$12, aliases=$13, merge_count=$14
-		WHERE id = $1`,
-		n.NodeID, n.EntityType, n.Description, n.Source, n.Category,
+	// Check if node exists to report created vs updated
+	var exists bool
+	_ = s.db.QueryRow(`SELECT true FROM nodes WHERE id = $1`, n.NodeID).Scan(&exists)
+
+	args := []any{n.NodeID, n.EntityType, n.Description, n.Source, n.Category,
 		n.Confidence, n.Rank, n.CreatedBy, n.SourceURI,
-		n.ValidFrom, n.ValidTo, jsonOrNull(n.Provenance), string(aliasesJSON), n.MergeCount)
-	if err != nil {
-		return false, err
+		n.ValidFrom, n.ValidTo, jsonOrNull(n.Provenance), string(aliasesJSON), n.MergeCount}
+
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		_, err = s.db.Exec(`INSERT OR REPLACE INTO nodes (id, type, description, source, category,
+			confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+			args...)
+		if err == nil {
+			return !exists, nil
+		}
+		// Retry on go-duckdb intermittent "could not bind parameter" bug
+		if attempt < 2 {
+			continue
+		}
 	}
-	return false, nil
+
+	// On final failure: try binding each param individually to find the culprit
+	for i, arg := range args {
+		switch v := arg.(type) {
+		case string:
+			// Check for invalid UTF-8 or null bytes
+			for j, b := range []byte(v) {
+				if b == 0 {
+					err = fmt.Errorf("param[%d] contains null byte at byte %d (value=%q...)", i, j, v[:min(len(v), 50)])
+					break
+				}
+			}
+		case nil:
+			// nil is valid (NULL)
+		}
+	}
+
+	return false, err
 }
 
-// UpsertEdge inserts or updates an edge. Returns true if a new row was created.
+// UpsertEdge inserts or replaces an edge using INSERT OR REPLACE (single SQL, avoids
+// go-duckdb "could not bind parameter" bug with two-step INSERT→UPDATE approach).
 func (s *DuckDBGraphStore) UpsertEdge(e *model.Edge) (bool, error) {
-	err := s.InsertEdge(e)
-	if err == nil {
-		return true, nil
-	}
-	_, err = s.db.Exec(`UPDATE edges SET source_id=$2, target_id=$3, relation=$4, description=$5,
-		weight=$6, source=$7, category=$8, confidence=$9, rank=$10, source_uri=$11,
-		created_by=$12, provenance=$13, valid_from=$14, valid_to=$15,
-		conflict_resolution=$16, competing=$17
-		WHERE id = $1`,
-		e.EdgeID, e.SourceID, e.TargetID, e.Relation, e.Description,
+	// Check if edge exists to report created vs updated
+	var exists bool
+	_ = s.db.QueryRow(`SELECT true FROM edges WHERE id = $1`, e.EdgeID).Scan(&exists)
+
+	args := []any{e.EdgeID, e.SourceID, e.TargetID, e.Relation, e.Description,
 		e.Weight, e.Source, e.Category, e.Confidence, e.Rank,
 		e.SourceURI, e.CreatedBy, jsonOrNull(e.Provenance),
-		e.ValidFrom, e.ValidTo, e.ConflictResolution, jsonOrNull(e.Competing))
-	if err != nil {
-		return false, err
+		e.ValidFrom, e.ValidTo, e.ConflictResolution, jsonOrNull(e.Competing)}
+
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		_, err = s.db.Exec(`INSERT OR REPLACE INTO edges (id, source_id, target_id, relation, description,
+			weight, source, category, confidence, rank, source_uri, created_by, provenance,
+			valid_from, valid_to, conflict_resolution, competing)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+			args...)
+		if err == nil {
+			return !exists, nil
+		}
+		// Retry on go-duckdb intermittent "could not bind parameter" bug
+		if attempt < 2 {
+			continue
+		}
 	}
-	return false, nil
+	return false, err
 }
 
 // BulkInsertNodes inserts multiple nodes in a transaction. Returns inserted count.

@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 )
@@ -68,6 +67,7 @@ func Load(path string) (*Config, error) {
 			if err := yaml.Unmarshal(data, cfg); err != nil {
 				return nil, fmt.Errorf("parse config YAML: %w", err)
 			}
+			cfg.DBPath = expandHome(cfg.DBPath)
 		}
 	}
 
@@ -76,6 +76,7 @@ func Load(path string) (*Config, error) {
 		autoPath := expandHome("~/.hermes/plugins/hyuncello_kg/workspace/config.yaml")
 		if data, err := os.ReadFile(autoPath); err == nil {
 			yaml.Unmarshal(data, cfg)
+			cfg.DBPath = expandHome(cfg.DBPath)
 		}
 	}
 
@@ -106,7 +107,9 @@ func Load(path string) (*Config, error) {
 func expandHome(path string) string {
 	if len(path) > 0 && path[0] == '~' {
 		home, _ := os.UserHomeDir()
-		return filepath.Join(home, path[1:])
+		// path[1:] starts with '/' — filepath.Join would treat it as absolute
+		// and discard home, so use string concatenation instead.
+		return home + path[1:]
 	}
 	return path
 }

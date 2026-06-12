@@ -37,11 +37,11 @@ func edgeID(sourceNodeID, targetNodeID, relation string) string {
 func MapIssueToNode(issue LinearIssue) model.Node {
 	desc := issue.Title
 	if issue.Description != "" {
-		if len(issue.Description) > 500 {
-			desc = issue.Title + " — " + issue.Description[:500]
-		} else {
-			desc = issue.Title + " — " + issue.Description
+		descText := issue.Description
+		if len([]rune(descText)) > 500 {
+			descText = string([]rune(descText)[:500])
 		}
+		desc = issue.Title + " — " + descText
 	}
 
 	prov := map[string]any{

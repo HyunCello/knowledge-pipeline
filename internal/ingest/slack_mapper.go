@@ -151,8 +151,9 @@ func MapSlackMessageToNode(msg SlackMessage, channelName string) model.Node {
 		userName = msg.User
 	}
 	textPreview := msg.Text
-	if len(textPreview) > 100 {
-		textPreview = textPreview[:100] + "..."
+	if len([]rune(textPreview)) > 100 {
+		// Truncate by rune count (not bytes) to avoid breaking multi-byte UTF-8 chars
+		textPreview = string([]rune(textPreview)[:100]) + "..."
 	}
 	desc := fmt.Sprintf("[%s] %s — %s", channelName, userName, textPreview)
 

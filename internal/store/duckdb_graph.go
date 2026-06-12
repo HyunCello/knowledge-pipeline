@@ -396,18 +396,28 @@ func (s *DuckDBGraphStore) Close() error {
 
 func scanNode(row *sql.Row) (*model.Node, error) {
 	var n model.Node
-	var aliasesJSON string
+	var aliasesJSON sql.NullString
+	var provenance sql.NullString
+	var validFrom sql.NullString
+	var validTo sql.NullString
+	var sourceURI sql.NullString
+	var createdBy sql.NullString
 
 	err := row.Scan(
 		&n.NodeID, &n.EntityType, &n.Description, &n.Source, &n.Category,
-		&n.Confidence, &n.Rank, &n.CreatedBy, &n.SourceURI,
-		&n.ValidFrom, &n.ValidTo, &n.Provenance, &aliasesJSON, &n.MergeCount,
+		&n.Confidence, &n.Rank, &createdBy, &sourceURI,
+		&validFrom, &validTo, &provenance, &aliasesJSON, &n.MergeCount,
 	)
 	if err != nil {
 		return nil, err
 	}
-	if aliasesJSON != "" && aliasesJSON != "[]" {
-		json.Unmarshal([]byte(aliasesJSON), &n.Aliases)
+	n.Provenance = provenance.String
+	n.ValidFrom = validFrom.String
+	n.ValidTo = validTo.String
+	n.SourceURI = sourceURI.String
+	n.CreatedBy = createdBy.String
+	if aliasesJSON.Valid && aliasesJSON.String != "" && aliasesJSON.String != "[]" {
+		json.Unmarshal([]byte(aliasesJSON.String), &n.Aliases)
 	}
 	return &n, nil
 }

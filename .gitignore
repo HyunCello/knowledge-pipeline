@@ -32,3 +32,4 @@ go/*.exe
 bin/
 *.duckdb
 *.duckdb.wal
+.hermes/

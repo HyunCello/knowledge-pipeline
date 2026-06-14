@@ -1,78 +1,62 @@
-# DuckDB 스키마 정의
+# DuckDB 스키마
 
-> hyuncello-kg DuckDB 단일 파일 스키마
+`internal/store/duckdb_graph.go`의 `ensureSchema()` 기준.
 
-## 테이블 정의
+## nodes 테이블
 
-```sql
--- nodes
-CREATE TABLE nodes (
-    id              VARCHAR PRIMARY KEY,
-    type            VARCHAR,
-    description     VARCHAR,
-    source          VARCHAR DEFAULT 'unknown',
-    category        VARCHAR DEFAULT 'unstructured',
-    confidence      DOUBLE DEFAULT 0.5,
-    rank            VARCHAR DEFAULT 'normal',
-    created_by      VARCHAR DEFAULT 'llm_extract',
-    source_uri      VARCHAR,
-    valid_from      BIGINT,
-    valid_to        BIGINT DEFAULT 0,
-    provenance      JSON,
-    aliases         VARCHAR[],
-    merge_count    INTEGER DEFAULT 0
-);
+| 컬럼 | 타입 | 기본값 | 설명 |
+|------|------|--------|------|
+| id | VARCHAR | — | PK (UUID) |
+| type | VARCHAR | '' | person / organization / technology / concept / ... |
+| description | VARCHAR | '' | 엔티티 이름/표현 |
+| source | VARCHAR | '' | 출처 (slack/linear/notion/hermes/mecab/kiwi/gliner) |
+| category | VARCHAR | '' | 분류 |
+| confidence | FLOAT | 0.0 | 신뢰도 |
+| rank | INTEGER | 0 | 랭크 |
+| created_by | VARCHAR | '' | 생성자 |
+| source_uri | VARCHAR | '' | 원본 URI |
+| valid_from | VARCHAR | '' | 유효 시작 |
+| valid_to | VARCHAR | '' | 유효 종료 |
+| provenance | VARCHAR | '' | 출처 정보 (JSON 문자열) |
+| aliases | VARCHAR | '[]' | 별칭 목록 (JSON 배열 문자열) |
+| merge_count | INTEGER | 0 | 병합 횟수 |
 
--- edges
-CREATE TABLE edges (
-    id              VARCHAR PRIMARY KEY,
-    source_id       VARCHAR,
-    target_id       VARCHAR,
-    relation        VARCHAR,
-    weight          DOUBLE DEFAULT 1.0,
-    description     VARCHAR,
-    source          VARCHAR DEFAULT 'unknown',
-    category        VARCHAR DEFAULT 'unstructured',
-    confidence      DOUBLE DEFAULT 0.5,
-    rank            VARCHAR DEFAULT 'normal',
-    created_by      VARCHAR DEFAULT 'llm_extract',
-    source_uri      VARCHAR,
-    valid_from      BIGINT,
-    valid_to        BIGINT DEFAULT 0,
-    provenance      JSON,
-    conflict_resolution VARCHAR DEFAULT 'no_conflict',
-    competing       JSON
-);
+## edges 테이블
 
--- vdb (벡터 통합)
-CREATE TABLE vdb (
-    chunk_id        VARCHAR PRIMARY KEY,
-    source_node_id  VARCHAR,
-    source          VARCHAR,
-    content         VARCHAR,
-    embedding       FLOAT[1024],
-    created_at      BIGINT,
-    doc_id          VARCHAR,
-    chunk_index     INTEGER
-);
-```
+| 컬럼 | 타입 | 기본값 | 설명 |
+|------|------|--------|------|
+| id | VARCHAR | — | PK (UUID) |
+| source_id | VARCHAR | '' | 출발 노드 ID |
+| target_id | VARCHAR | '' | 도착 노드 ID |
+| relation | VARCHAR | '' | 관계 유형 |
+| description | VARCHAR | '' | 관계 설명 |
+| weight | FLOAT | 0.0 | 가중치 |
+| source | VARCHAR | '' | 출처 |
+| category | VARCHAR | '' | 분류 |
+| confidence | FLOAT | 0.0 | 신뢰도 |
+| rank | INTEGER | 0 | 랭크 |
+| created_by | VARCHAR | '' | 생성자 |
+| source_uri | VARCHAR | '' | 원본 URI |
+| valid_from | VARCHAR | '' | 유효 시작 |
+| valid_to | VARCHAR | '' | 유효 종료 |
+| provenance | VARCHAR | '' | 출처 정보 (JSON 문자열) |
+| conflict_resolution | VARCHAR | '' | 충돌 해결 전략 |
+| competing | VARCHAR | '' | 경합 정보 (JSON 문자열) |
+
+## vdb 테이블
+
+| 컬럼 | 타입 | 기본값 | 설명 |
+|------|------|--------|------|
+| chunk_id | VARCHAR | — | PK |
+| source_node_id | VARCHAR | '' | 소스 노드 ID |
+| source | VARCHAR | '' | 출처 |
+| source_uri | VARCHAR | '' | 원본 URI |
+| content | VARCHAR | '' | 청크 텍스트 |
+| embedding | FLOAT[1024] | — | 임베딩 벡터 (KURE-v1) |
+| created_at | TIMESTAMP | CURRENT_TIMESTAMP | 생성 시각 |
+| doc_id | VARCHAR | '' | 문서 ID |
+| chunk_index | INTEGER | 0 | 청크 인덱스 |
 
 ## 인덱스
 
-```sql
-CREATE INDEX idx_nodes_source ON nodes(source);
-CREATE INDEX idx_nodes_type ON nodes(type);
-CREATE INDEX idx_nodes_valid ON nodes(valid_from, valid_to);
-CREATE INDEX idx_edges_source_id ON edges(source_id);
-CREATE INDEX idx_edges_target_id ON edges(target_id);
-CREATE INDEX idx_vdb_source ON vdb(source);
-```
-
-## Provenance 기본값
-
-- linear: category=structured, confidence=0.90, rank=preferred
-- notion: category=structured, confidence=0.85, rank=preferred
-- obsidian: category=semi_structured, confidence=0.80, rank=normal
-- slack: category=unstructured, confidence=0.65, rank=normal
-- hermes: category=unstructured, confidence=0.70, rank=normal
-- manual: category=structured, confidence=0.95, rank=preferred
+현재 `CREATE INDEX` 없음. TODO: nodes.description, edges.source_id/target_id 인덱스 추가.

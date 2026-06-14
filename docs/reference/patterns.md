@@ -1,34 +1,43 @@
-# 번들 메모리 프로바이더 패턴
+# 설계 패턴
 
-> 2026-06-10 | Hermes 번들 4종 분석 → hyuncello_kg 적용 포인트
+## IngestPipeline: Chunk→병렬
 
-## holographic — 관심사 분리
+IngestPipeline이 Chunk를 받아 2개 goroutine으로 동시 처리:
 
-- **Repository** (store.py): SQLite 영속화 + 엔티티 해석. SQL은 MemoryStore 내에 캡슐화
-- **Strategy** (retrieval.py): 검색 전략 조합 (FTS5/Jaccard/HRR). numpy 불가 시 자동 비율 재분배
-- **Adapter** (__init__.py): MemoryProvider ABC → 도메인 변환
+- **VDB goroutine**: 배치(16) 단위 임베딩 → DuckDB vdb upsert
+- **KG goroutine**: NER worker pool(4) → Node/Edge upsert
 
-→ hyuncello_kg: GraphStore Port = Repository, Query Pipeline Retrieve = Strategy
+소스별 분기 없이 단일 파이프라인. "데이터가 쪼개지는 게 싫다" 철학.
 
-## retaindb — 안전성
+## 3-Tier NER: 계단식 병합
 
-- **Write-Behind Queue**: SQLite pending_events → 백그라운드 순차 처리 → 성공 시 DELETE
-- **Overlay Builder**: 다중 소스 중복 제거 (우선순위 오버레이)
+상위 티어가 항상 우선. 하위 티어는 미검출 엔티티만 보강.
 
-→ hyuncello_kg: Event Bus = Write-Behind Queue, Format 필터 = Overlay
+```
+GLiNER (Tier 1) → 결과 집합 A
+Kiwi   (Tier 2) → 결과 집합 B (A와 겹치지 않는 것만 추가)
+MeCab  (Tier 3) → 결과 집합 C (A∪B와 겹치지 않는 것만 추가)
+```
 
-## hindsight — 종료 보호
+- 조사 후위 제거: 은/는/이/가/을/를/도/에/로
+- subsume 필터: "에이"가 "에이로봇"에 포함되면 제거
+- MeCab 서버 불가 시 heuristic 폴백 (Tier 4)
 
-- **atexit.register** → writer drain 보장
-- **Single-Writer Loop**: 경쟁 없음, 순차 보장
-- **Embedded Retry**: 연결 끊김 시 재시도
+## RRF: 3-way 병렬 검색
 
-→ hyuncello_kg: atexit + Single-Writer (Event Bus)
+graph + keyword + vector 3경로를 goroutine으로 병렬 실행 후 RRF 병합.
 
-## honcho — Context 최적화
+- RRF 공식: `weight / (k + rank + 1)` (k=60)
+- 가중치: graph=0.4, vector=0.4, keyword=0.2
+- doc_id 기준 중복 제거 + 점수 누적
 
-- **Cadence Gate**: 매턴 무조건 주입 방지
-- **Stale Guard**: 오래된 prefetch 결과 오염 방지
-- **Multi-Pass Bail-out**: 비용 대비 효율 (깊이 적응)
+## DuckDB: INSERT OR REPLACE
 
-→ hyuncello_kg: injection_cadence, prefetch 유통기한, Reasoning Heuristic
+go-duckdb 바인딩 버그 회피를 위해 `INSERT OR REPLACE` 기반 upsert 사용.
+실패 시 최대 3회 재시도 (지수 백오프).
+
+## NER 서버: 유휴 자동 종료
+
+모든 NER 서버에 IdleWatcher 장착.
+마지막 요청 후 N초(기본 600초) 경과 시 `os._exit(0)` 자동 종료.
+launchd KeepAlive=false와 연동하여 리소스 절약.

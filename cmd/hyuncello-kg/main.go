@@ -219,8 +219,8 @@ Results are printed as JSON to stdout when --json is set.`,
 
 	// --- get-node ---
 	getNodeCmd := &cobra.Command{
-		Use:   "get-node [node-id]",
-		Short: "Retrieve a node by ID",
+		Use:   "get-node [node-id-or-name]",
+		Short: "Retrieve a node by ID or description",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load("")
@@ -238,9 +238,13 @@ Results are printed as JSON to stdout when --json is set.`,
 			}
 			defer gs.Close()
 
+			// Try UUID first, then description
 			node, err := gs.GetNode(args[0])
 			if err != nil {
-				return fmt.Errorf("get node: %w", err)
+				node, err = gs.GetNodeByDescription(args[0])
+				if err != nil {
+					return fmt.Errorf("get node: not found by id or description: %q", args[0])
+				}
 			}
 
 			enc := json.NewEncoder(os.Stdout)
@@ -248,6 +252,7 @@ Results are printed as JSON to stdout when --json is set.`,
 			return enc.Encode(node)
 		},
 	}
+	getNodeCmd.Flags().BoolVar(&flagJSON, "json", true, "Output as JSON to stdout (default: true)")
 	getNodeCmd.Flags().StringVar(&flagDBPath, "db", "", "Override DuckDB path")
 
 	// --- extract ---
@@ -504,7 +509,7 @@ entities to KG nodes, and upserts them into DuckDB.`,
 	alembicCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
 	alembicCmd.Flags().StringVar(&flagDBPath, "db", "", "Override DuckDB path")
 
-	rootCmd.AddCommand(versionCmd, queryCmd, statsCmd, hopCmd, getNodeCmd, extractCmd, insertCmd, newIngestCmd(), alembicCmd, newReindexCmd())
+	rootCmd.AddCommand(versionCmd, queryCmd, statsCmd, hopCmd, getNodeCmd, extractCmd, insertCmd, newIngestCmd(), alembicCmd)
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)

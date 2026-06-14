@@ -81,7 +81,10 @@ func graphSearchDirect(gs *store.DuckDBGraphStore, keywords []string, topK int) 
 	// Build result map keyed by doc_id to deduplicate
 	resultMap := make(map[string]*model.SearchResult)
 
-	// Add matched nodes as results
+	// Cache node descriptions for human-readable edge labels
+	nodeDescCache := make(map[string]string)
+
+	// Add matched nodes as results (also populate cache)
 	for _, n := range matchedNodes {
 		r := model.SearchResult{
 			DocID:   n.id,
@@ -96,6 +99,9 @@ func graphSearchDirect(gs *store.DuckDBGraphStore, keywords []string, topK int) 
 			},
 		}
 		resultMap[n.id] = &r
+		if n.desc != "" {
+			nodeDescCache[n.id] = n.desc
+		}
 	}
 
 	// Step 2: 1-hop edge traversal for each matched node
@@ -133,11 +139,35 @@ func graphSearchDirect(gs *store.DuckDBGraphStore, keywords []string, topK int) 
 				neighborID = sourceID
 			}
 
+			// Resolve labels from cache (lazy fetch if missing)
+			resolveLabel := func(id string) string {
+				if desc, ok := nodeDescCache[id]; ok && desc != "" {
+					return desc
+				}
+				// Lazy fetch and cache
+				dr, err := gs.QueryRows(`SELECT COALESCE(description, id) FROM nodes WHERE id = $1 LIMIT 1`, id)
+				if err == nil {
+					if dr.Next() {
+						var d string
+						if dr.Scan(&d) == nil && d != "" {
+							nodeDescCache[id] = d
+							dr.Close()
+							return d
+						}
+					}
+					dr.Close()
+				}
+				return id
+			}
+
+			srcLabel := resolveLabel(sourceID)
+			tgtLabel := resolveLabel(targetID)
+
 			edgeKey := "edge:" + edgeID
 			if _, exists := resultMap[edgeKey]; !exists {
 				r := model.SearchResult{
 					DocID:   edgeKey,
-					Content: fmt.Sprintf("%s —[%s]→ %s | %s", sourceID, relation, targetID, edgeDesc),
+					Content: fmt.Sprintf("%s —[%s]→ %s | %s", srcLabel, relation, tgtLabel, edgeDesc),
 					Score:   weight,
 					Source:  "graph",
 					Metadata: map[string]any{

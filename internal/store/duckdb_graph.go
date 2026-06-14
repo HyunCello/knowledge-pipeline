@@ -80,6 +80,7 @@ func (s *DuckDBGraphStore) ensureSchema() error {
 		chunk_id VARCHAR PRIMARY KEY,
 		source_node_id VARCHAR DEFAULT '',
 		source VARCHAR DEFAULT '',
+		source_uri VARCHAR DEFAULT '',
 		content VARCHAR,
 		embedding FLOAT[1024],
 		created_at BIGINT DEFAULT 0,
@@ -89,6 +90,8 @@ func (s *DuckDBGraphStore) ensureSchema() error {
 	if err != nil {
 		return fmt.Errorf("create vdb table: %w", err)
 	}
+	// Migrate: add source_uri column if missing (existing DBs)
+	s.db.Exec(`ALTER TABLE vdb ADD COLUMN IF NOT EXISTS source_uri VARCHAR DEFAULT ''`)
 	return nil
 }
 
@@ -113,6 +116,42 @@ func (s *DuckDBGraphStore) GetNode(id string) (*model.Node, error) {
 		return nil, err
 	}
 	return n, nil
+}
+
+// GetNodeByDescription finds a node by its description (case-insensitive, partial match).
+// Returns the first match or sql.ErrNoRows.
+func (s *DuckDBGraphStore) GetNodeByDescription(desc string) (*model.Node, error) {
+	query := `SELECT id, type, description, source, category, confidence, rank,
+		created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count
+		FROM nodes WHERE description ILIKE $1 LIMIT 1`
+	row := s.db.QueryRow(query, "%"+desc+"%")
+	n, err := scanNode(row)
+	if err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
+// ResolveNodeID takes a string that may be a UUID or a description
+// and returns the actual node UUID. Tries UUID first, then description.
+func (s *DuckDBGraphStore) ResolveNodeID(input string) (string, error) {
+	// Try as UUID first
+	var id string
+	err := s.db.QueryRow(`SELECT id FROM nodes WHERE id = $1`, input).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	// Fallback: exact description match
+	err = s.db.QueryRow(`SELECT id FROM nodes WHERE description = $1 LIMIT 1`, input).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	// Fallback: partial description match (ILIKE with wildcards)
+	err = s.db.QueryRow(`SELECT id FROM nodes WHERE description ILIKE $1 LIMIT 1`, "%"+input+"%").Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("node not found by id or description: %q", input)
+	}
+	return id, nil
 }
 
 // InsertNode inserts a new node. Fails if duplicate.
@@ -278,9 +317,16 @@ func (s *DuckDBGraphStore) BulkInsertEdges(edges []model.Edge) (int, error) {
 }
 
 // Search1Hop performs 1-hop graph traversal from a node.
+// input can be a UUID or a description — it will be resolved to a UUID first.
 // If relation is non-empty, filters by that relation.
 // Returns HopResult entries with edge + neighbor node info.
-func (s *DuckDBGraphStore) Search1Hop(nodeID string, relation string, limit int) ([]model.HopResult, error) {
+func (s *DuckDBGraphStore) Search1Hop(input string, relation string, limit int) ([]model.HopResult, error) {
+	// Resolve input to a UUID
+	nodeID, err := s.ResolveNodeID(input)
+	if err != nil {
+		return nil, fmt.Errorf("search1hop: %w", err)
+	}
+
 	query := `
 		SELECT
 			n2.id, n2.type, n2.description, n2.source, n2.confidence,

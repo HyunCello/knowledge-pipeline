@@ -9,6 +9,7 @@ type Chunk struct {
 	ChunkID       string    `json:"chunk_id"`
 	SourceNodeID  string    `json:"source_node_id"`
 	Source        string    `json:"source"`
+	SourceURI     string    `json:"source_uri"`
 	Content       string    `json:"content"`
 	Embedding     []float32 `json:"embedding,omitempty"`
 	CreatedAt     int64     `json:"created_at"`

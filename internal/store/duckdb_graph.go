@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/hyuncello/kg/internal/model"
 
@@ -92,6 +93,19 @@ func (s *DuckDBGraphStore) ensureSchema() error {
 	}
 	// Migrate: add source_uri column if missing (existing DBs)
 	s.db.Exec(`ALTER TABLE vdb ADD COLUMN IF NOT EXISTS source_uri VARCHAR DEFAULT ''`)
+
+	// Ingest watermark table — tracks last-processed timestamp per source+resource
+	_, err = s.db.Exec(`CREATE TABLE IF NOT EXISTS ingest_state (
+		source VARCHAR,
+		resource_id VARCHAR,
+		watermark VARCHAR,
+		updated_at BIGINT DEFAULT 0,
+		PRIMARY KEY (source, resource_id)
+	)`)
+	if err != nil {
+		return fmt.Errorf("create ingest_state table: %w", err)
+	}
+
 	return nil
 }
 
@@ -458,6 +472,40 @@ func (s *DuckDBGraphStore) DB() *sql.DB {
 func (s *DuckDBGraphStore) Close() error {
 	if s.db != nil {
 		return s.db.Close()
+	}
+	return nil
+}
+
+// GetWatermark returns the last-processed watermark for a source+resource pair.
+// Returns empty string if no watermark exists.
+func (s *DuckDBGraphStore) GetWatermark(source, resourceID string) (string, error) {
+	var watermark string
+	err := s.db.QueryRow(
+		`SELECT watermark FROM ingest_state WHERE source = $1 AND resource_id = $2`,
+		source, resourceID,
+	).Scan(&watermark)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("get watermark %s/%s: %w", source, resourceID, err)
+	}
+	return watermark, nil
+}
+
+// SetWatermark updates or inserts the watermark for a source+resource pair.
+func (s *DuckDBGraphStore) SetWatermark(source, resourceID, watermark string) error {
+	now := time.Now().Unix()
+	_, err := s.db.Exec(
+		`INSERT INTO ingest_state (source, resource_id, watermark, updated_at)
+		 VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (source, resource_id) DO UPDATE SET
+		   watermark = excluded.watermark,
+		   updated_at = excluded.updated_at`,
+		source, resourceID, watermark, now,
+	)
+	if err != nil {
+		return fmt.Errorf("set watermark %s/%s: %w", source, resourceID, err)
 	}
 	return nil
 }

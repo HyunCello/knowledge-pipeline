@@ -25,6 +25,11 @@ type GraphStore interface {
 	// Statistics
 	Stats() (*model.GraphStats, error)
 
+	// Ingest watermark — tracks last-processed timestamp per source+resource
+	// Returns empty string if no watermark exists.
+	GetWatermark(source, resourceID string) (string, error)
+	SetWatermark(source, resourceID, watermark string) error
+
 	// Lifecycle
 	Close() error
 }

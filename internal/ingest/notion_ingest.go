@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/model"
+	"github.com/hyuncello/kg/internal/store"
 )
 
 // Default 조회 DB and 종료 DB IDs
@@ -26,10 +28,12 @@ type NotionIngestResult struct {
 
 // NotionIngester fetches data from Notion and inserts it into the KG+VDB.
 type NotionIngester struct {
-	client *NotionClient
-	dbs    []string // database IDs to ingest
-	limit  int
-	dryRun bool
+	client      *NotionClient
+	dbs         []string // database IDs to ingest
+	limit       int
+	dryRun      bool
+	incremental bool
+	graphStore  store.GraphStore
 }
 
 // NewNotionIngester creates a new NotionIngester.
@@ -40,6 +44,12 @@ func NewNotionIngester(apiKey string, dbs []string, limit int, dryRun bool) *Not
 		limit:  limit,
 		dryRun: dryRun,
 	}
+}
+
+// SetIncremental enables incremental mode with a GraphStore for watermark tracking.
+func (ni *NotionIngester) SetIncremental(gs store.GraphStore) {
+	ni.incremental = true
+	ni.graphStore = gs
 }
 
 // Ingest runs the full Notion → KG+VDB pipeline.
@@ -141,6 +151,18 @@ func (ni *NotionIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) 
 	result.NodesUpserted = nodesUpserted
 	result.EdgesUpserted = edgesUpserted
 	log.Printf("[notion] Upserted %d structured nodes, %d edges", nodesUpserted, edgesUpserted)
+
+	// Update watermark for each database for incremental tracking
+	if ni.incremental && ni.graphStore != nil {
+		wm := fmt.Sprintf("%d", time.Now().Unix())
+		for _, dbID := range ni.dbs {
+			if err := ni.graphStore.SetWatermark("notion", dbID, wm); err != nil {
+				log.Printf("[notion] Warning: could not set watermark for %s: %v", dbID[:8]+"...", err)
+			} else {
+				log.Printf("[notion] Updated watermark for DB %s: %s", dbID[:8]+"...", wm)
+			}
+		}
+	}
 
 	// Chunk page content → VDB + NER pipeline
 	if len(sourceDocs) > 0 && pipeline.Chunk != nil {

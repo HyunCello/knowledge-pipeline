@@ -8,6 +8,7 @@ import (
 
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/model"
+	"github.com/hyuncello/kg/internal/store"
 )
 
 // SlackIngestResult holds counts from a Slack ingest run.
@@ -24,10 +25,12 @@ type SlackIngestResult struct {
 // Phase 1: metadata direct-insert only (channels, users, messages, edges).
 // Phase 2: body NER → triple extraction (TBD).
 type SlackIngester struct {
-	client     *SlackClient
-	channelIDs []string // specific channels to ingest (empty = all)
-	limit      int      // per-channel message limit (0 = unlimited)
-	dryRun     bool
+	client      *SlackClient
+	channelIDs  []string // specific channels to ingest (empty = all)
+	limit       int      // per-channel message limit (0 = unlimited)
+	dryRun      bool
+	incremental bool // if true, only fetch messages newer than last watermark
+	graphStore  store.GraphStore
 }
 
 // NewSlackIngester creates a new SlackIngester.
@@ -38,6 +41,12 @@ func NewSlackIngester(apiToken string, channelIDs []string, limit int, dryRun bo
 		limit:      limit,
 		dryRun:     dryRun,
 	}
+}
+
+// SetIncremental enables incremental mode with a GraphStore for watermark tracking.
+func (si *SlackIngester) SetIncremental(gs store.GraphStore) {
+	si.incremental = true
+	si.graphStore = gs
 }
 
 // Ingest runs the full Slack → KG+VDB pipeline.
@@ -107,8 +116,20 @@ func (si *SlackIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) (
 
 		log.Printf("[slack] Processing channel: %s (%s)", channelName, ch.ID)
 
-		// a. GetAllChannelHistory — fetch messages (limit applied)
-		msgs, err := si.client.GetAllChannelHistory(ctx, ch.ID, si.limit)
+		// Resolve oldest watermark for incremental mode
+		oldest := ""
+		if si.incremental && si.graphStore != nil {
+			wm, err := si.graphStore.GetWatermark("slack", ch.ID)
+			if err != nil {
+				log.Printf("[slack] Warning: could not get watermark for %s: %v", ch.ID, err)
+			} else if wm != "" {
+				oldest = wm
+				log.Printf("[slack] Incremental mode: channel %s oldest=%s", channelName, oldest)
+			}
+		}
+
+		// a. GetAllChannelHistory — fetch messages (limit + oldest applied)
+		msgs, err := si.client.GetAllChannelHistory(ctx, ch.ID, si.limit, oldest)
 		if err != nil {
 			log.Printf("[slack] Error fetching history for channel %s: %v", ch.ID, err)
 			result.Errors++
@@ -153,6 +174,18 @@ func (si *SlackIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) (
 			validMsgs = append(validMsgs, msg)
 		}
 		totalMessages += len(validMsgs)
+
+		// Update watermark for this channel with the latest message TS
+		if si.incremental && si.graphStore != nil && len(validMsgs) > 0 {
+			latestTS := findLatestTS(validMsgs)
+			if latestTS != "" {
+				if err := si.graphStore.SetWatermark("slack", ch.ID, latestTS); err != nil {
+					log.Printf("[slack] Warning: could not set watermark for %s: %v", ch.ID, err)
+				} else {
+					log.Printf("[slack] Updated watermark for %s: %s", channelName, latestTS)
+				}
+			}
+		}
 
 		// c. Channel node (structured metadata)
 		channelNode := MapSlackChannelToNode(ch)
@@ -330,3 +363,18 @@ func isURLOnly(text string) bool {
 // Ensure model.Node/Edge types are used (compile-time check)
 var _ model.Node
 var _ model.Edge
+
+// findLatestTS returns the highest (most recent) Slack timestamp from a message slice.
+// Slack TS values are Unix timestamps with microsecond precision (e.g. "1718400000.000100").
+func findLatestTS(msgs []SlackMessage) string {
+	if len(msgs) == 0 {
+		return ""
+	}
+	latest := msgs[0].TS
+	for _, m := range msgs[1:] {
+		if m.TS > latest {
+			latest = m.TS
+		}
+	}
+	return latest
+}

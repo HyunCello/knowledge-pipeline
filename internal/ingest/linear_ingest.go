@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"time"
 	"unicode/utf8"
 
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/model"
+	"github.com/hyuncello/kg/internal/store"
 )
 
 // DefaultTeamID is the SW2 team ID.
@@ -15,10 +17,12 @@ const DefaultTeamID = "4b31f949-d74c-4ee6-a857-65e449ffef80"
 
 // LinearIngester fetches data from Linear and inserts it into the KG+VDB.
 type LinearIngester struct {
-	client *LinearClient
-	teamID string
-	limit  int
-	dryRun bool
+	client      *LinearClient
+	teamID      string
+	limit       int
+	dryRun      bool
+	incremental bool
+	graphStore  store.GraphStore
 }
 
 // NewLinearIngester creates a new LinearIngester.
@@ -29,6 +33,12 @@ func NewLinearIngester(apiKey, teamID string, limit int, dryRun bool) *LinearIng
 		limit:  limit,
 		dryRun: dryRun,
 	}
+}
+
+// SetIncremental enables incremental mode with a GraphStore for watermark tracking.
+func (li *LinearIngester) SetIncremental(gs store.GraphStore) {
+	li.incremental = true
+	li.graphStore = gs
 }
 
 // IngestResult holds counts from an ingest run.
@@ -157,6 +167,16 @@ func (li *LinearIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) 
 	result.NodesUpserted = nodesUpserted
 	result.EdgesUpserted = edgesUpserted
 	log.Printf("[linear] Upserted %d structured nodes, %d edges", nodesUpserted, edgesUpserted)
+
+	// Update watermark with current time (ISO 8601) for incremental tracking
+	if li.incremental && li.graphStore != nil {
+		wm := fmt.Sprintf("%d", time.Now().Unix())
+		if err := li.graphStore.SetWatermark("linear", li.teamID, wm); err != nil {
+			log.Printf("[linear] Warning: could not set watermark: %v", err)
+		} else {
+			log.Printf("[linear] Updated watermark for team %s: %s", li.teamID, wm)
+		}
+	}
 
 	// 9. Chunk issue descriptions → VDB + NER pipeline
 	if len(sourceDocs) > 0 && pipeline.Chunk != nil {

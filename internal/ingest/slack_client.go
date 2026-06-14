@@ -306,7 +306,8 @@ func (c *SlackClient) GetChannels(ctx context.Context, types string, limit int) 
 }
 
 // GetChannelHistory fetches a single page of messages from conversations.history.
-func (c *SlackClient) GetChannelHistory(ctx context.Context, channelID string, limit int, cursor string) (*SlackHistoryResponse, error) {
+// oldest: only return messages after this timestamp (empty = no filter).
+func (c *SlackClient) GetChannelHistory(ctx context.Context, channelID string, limit int, cursor string, oldest string) (*SlackHistoryResponse, error) {
 	if limit <= 0 {
 		limit = slackPageSize
 	}
@@ -314,6 +315,9 @@ func (c *SlackClient) GetChannelHistory(ctx context.Context, channelID string, l
 	path := fmt.Sprintf("conversations.history?channel=%s&limit=%d", channelID, limit)
 	if cursor != "" {
 		path += "&cursor=" + cursor
+	}
+	if oldest != "" {
+		path += "&oldest=" + oldest
 	}
 
 	respBody, err := c.doRequest(ctx, "GET", path, nil)
@@ -332,8 +336,9 @@ func (c *SlackClient) GetChannelHistory(ctx context.Context, channelID string, l
 }
 
 // GetAllChannelHistory fetches all messages for a channel with automatic cursor pagination.
+// oldest: only return messages after this timestamp (empty = no filter).
 // limit: total message limit (0 = unlimited)
-func (c *SlackClient) GetAllChannelHistory(ctx context.Context, channelID string, limit int) ([]SlackMessage, error) {
+func (c *SlackClient) GetAllChannelHistory(ctx context.Context, channelID string, limit int, oldest string) ([]SlackMessage, error) {
 	var all []SlackMessage
 	cursor := ""
 	fetched := 0
@@ -347,7 +352,7 @@ func (c *SlackClient) GetAllChannelHistory(ctx context.Context, channelID string
 			}
 		}
 
-		resp, err := c.GetChannelHistory(ctx, channelID, pageLimit, cursor)
+		resp, err := c.GetChannelHistory(ctx, channelID, pageLimit, cursor, oldest)
 		if err != nil {
 			return nil, fmt.Errorf("get channel history %s: %w", channelID, err)
 		}

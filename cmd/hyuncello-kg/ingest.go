@@ -51,13 +51,14 @@ func newPipeline(dbPath string, chunker chunk.SourceChunker) (*ingest.IngestPipe
 
 func newIngestCmd() *cobra.Command {
 	var (
-		flagIngestSrc  string
-		flagTeam       string
-		flagDatabase   string
-		flagChannel    string
-		flagDryRun     bool
-		flagLimit      int
-		flagDBPath     string
+		flagIngestSrc   string
+		flagTeam        string
+		flagDatabase    string
+		flagChannel     string
+		flagDryRun      bool
+		flagLimit       int
+		flagDBPath      string
+		flagIncremental bool
 	)
 
 	cmd := &cobra.Command{
@@ -71,12 +72,12 @@ func newIngestCmd() *cobra.Command {
 
 			switch source {
 			case "linear":
-				return ingestLinear(cmd.Context(), flagTeam, flagDryRun, flagLimit, flagDBPath)
+				return ingestLinear(cmd.Context(), flagTeam, flagDryRun, flagLimit, flagDBPath, flagIncremental)
 			case "notion":
-				return ingestNotion(cmd.Context(), flagDatabase, flagDryRun, flagLimit, flagDBPath)
+				return ingestNotion(cmd.Context(), flagDatabase, flagDryRun, flagLimit, flagDBPath, flagIncremental)
 			case "slack":
 				channelIDs := parseCommaList(flagChannel)
-				return ingestSlack(cmd.Context(), channelIDs, flagDryRun, flagLimit, flagDBPath)
+				return ingestSlack(cmd.Context(), channelIDs, flagDryRun, flagLimit, flagDBPath, flagIncremental)
 			default:
 				return fmt.Errorf("source %q not yet implemented", source)
 			}
@@ -90,6 +91,7 @@ func newIngestCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Fetch data only, do not write to DB")
 	cmd.Flags().IntVar(&flagLimit, "limit", 0, "Limit number of items to fetch (0 = all)")
 	cmd.Flags().StringVar(&flagDBPath, "db", "", "Override DuckDB path")
+	cmd.Flags().BoolVar(&flagIncremental, "incremental", false, "Only fetch new data since last ingest (uses watermarks)")
 
 	return cmd
 }
@@ -111,7 +113,7 @@ func parseCommaList(s string) []string {
 	return result
 }
 
-func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, dbPath string) error {
+func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, dbPath string, incremental bool) error {
 	// Read API key from env
 	apiKey := os.Getenv("LINEAR_API_KEY")
 	if apiKey == "" {
@@ -123,9 +125,29 @@ func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, db
 
 	ingester := ingest.NewLinearIngester(apiKey, teamID, limit, dryRun)
 
+	// For incremental mode, open GraphStore early to enable watermark tracking
+	var gs *store.DuckDBGraphStore
+	if incremental && !dryRun {
+		cfg, err := config.Load("")
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
+		effectiveDBPath := dbPath
+		if effectiveDBPath == "" {
+			effectiveDBPath = cfg.DBPath
+		}
+		gs, err = store.NewDuckDBGraphStore(effectiveDBPath)
+		if err != nil {
+			return fmt.Errorf("open graph store for watermark: %w", err)
+		}
+		defer gs.Close()
+		ingester.SetIncremental(gs)
+	}
+
 	fmt.Printf("Ingest source: linear\n")
 	fmt.Printf("  team:    %s\n", teamID)
 	fmt.Printf("  dry-run: %v\n", dryRun)
+	fmt.Printf("  incremental: %v\n", incremental)
 	fmt.Printf("  limit:   %d\n", limit)
 	fmt.Println()
 
@@ -153,7 +175,7 @@ func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, db
 	return nil
 }
 
-func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, dbPath string) error {
+func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, dbPath string, incremental bool) error {
 	// Read API key from env
 	apiKey := os.Getenv("NOTION_API_KEY")
 	if apiKey == "" {
@@ -171,6 +193,25 @@ func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, 
 
 	ingester := ingest.NewNotionIngester(apiKey, dbs, limit, dryRun)
 
+	// For incremental mode, open GraphStore early to enable watermark tracking
+	var gs *store.DuckDBGraphStore
+	if incremental && !dryRun {
+		cfg, err := config.Load("")
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
+		effectiveDBPath := dbPath
+		if effectiveDBPath == "" {
+			effectiveDBPath = cfg.DBPath
+		}
+		gs, err = store.NewDuckDBGraphStore(effectiveDBPath)
+		if err != nil {
+			return fmt.Errorf("open graph store for watermark: %w", err)
+		}
+		defer gs.Close()
+		ingester.SetIncremental(gs)
+	}
+
 	fmt.Printf("Ingest source: notion\n")
 	if len(dbs) > 0 {
 		fmt.Printf("  database: %s\n", database)
@@ -178,6 +219,7 @@ func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, 
 		fmt.Printf("  databases: schedule + review (default)\n")
 	}
 	fmt.Printf("  dry-run: %v\n", dryRun)
+	fmt.Printf("  incremental: %v\n", incremental)
 	fmt.Printf("  limit:   %d\n", limit)
 	fmt.Println()
 
@@ -216,7 +258,7 @@ func printIngestResult(r *ingest.IngestResult) {
 	fmt.Printf("  Edges upserted:  %d\n", r.EdgesUpserted)
 }
 
-func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit int, dbPath string) error {
+func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit int, dbPath string, incremental bool) error {
 	// Read API token from env
 	apiToken := os.Getenv("SLACK_USER_TOKEN")
 	if apiToken == "" {
@@ -228,6 +270,25 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 
 	ingester := ingest.NewSlackIngester(apiToken, channelIDs, limit, dryRun)
 
+	// For incremental mode, open GraphStore early to enable watermark tracking
+	var gs *store.DuckDBGraphStore
+	if incremental && !dryRun {
+		cfg, err := config.Load("")
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
+		effectiveDBPath := dbPath
+		if effectiveDBPath == "" {
+			effectiveDBPath = cfg.DBPath
+		}
+		gs, err = store.NewDuckDBGraphStore(effectiveDBPath)
+		if err != nil {
+			return fmt.Errorf("open graph store for watermark: %w", err)
+		}
+		defer gs.Close()
+		ingester.SetIncremental(gs)
+	}
+
 	fmt.Printf("Ingest source: slack\n")
 	if len(channelIDs) > 0 {
 		fmt.Printf("  channels: %s\n", strings.Join(channelIDs, ", "))
@@ -235,6 +296,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 		fmt.Printf("  channels: all (default)\n")
 	}
 	fmt.Printf("  dry-run: %v\n", dryRun)
+	fmt.Printf("  incremental: %v\n", incremental)
 	fmt.Printf("  limit:   %d\n", limit)
 	fmt.Println()
 

@@ -61,6 +61,7 @@ func (s *DuckDBVectorStore) Embed(texts []string) ([][]float32, error) {
 		return nil, fmt.Errorf("create embed request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "hyuncello-kg/0.1.0")
 	if s.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+s.apiKey)
 	}
@@ -104,7 +105,7 @@ func (s *DuckDBVectorStore) SearchByEmbedding(embedding []float32, topK int) ([]
 	arrJSON, _ := json.Marshal(embedding)
 
 	query := fmt.Sprintf(`
-		SELECT chunk_id, source_node_id, source, content,
+		SELECT chunk_id, source_node_id, source, source_uri, content,
 			created_at, doc_id, chunk_index,
 			array_cosine_similarity(embedding, $1::FLOAT[%d]) as score
 		FROM vdb
@@ -121,12 +122,12 @@ func (s *DuckDBVectorStore) SearchByEmbedding(embedding []float32, topK int) ([]
 	var results []model.SearchResult
 	for rows.Next() {
 		var r model.SearchResult
-		var chunkID, sourceNodeID, source, content, docID string
+		var chunkID, sourceNodeID, source, sourceURI, content, docID string
 		var createdAt int64
 		var chunkIndex int
 		var contentNull sql.NullString
 		var score float64
-		err := rows.Scan(&chunkID, &sourceNodeID, &source, &contentNull,
+		err := rows.Scan(&chunkID, &sourceNodeID, &source, &sourceURI, &contentNull,
 			&createdAt, &docID, &chunkIndex, &score)
 		if err != nil {
 			return nil, fmt.Errorf("scan vector result: %w", err)
@@ -144,6 +145,7 @@ func (s *DuckDBVectorStore) SearchByEmbedding(embedding []float32, topK int) ([]
 		r.Metadata = map[string]any{
 			"chunk_id":        chunkID,
 			"source_node_id":  sourceNodeID,
+			"source_uri":      sourceURI,
 			"doc_id":          docID,
 			"chunk_index":     chunkIndex,
 			"created_at":      createdAt,
@@ -168,32 +170,33 @@ func (s *DuckDBVectorStore) Search(query string, topK int) ([]model.SearchResult
 // Upsert inserts or updates a chunk in the vector store.
 func (s *DuckDBVectorStore) Upsert(chunk *model.Chunk) error {
 	arrJSON, _ := json.Marshal(chunk.Embedding)
-	query := fmt.Sprintf(`INSERT INTO vdb (chunk_id, source_node_id, source, content, embedding, created_at, doc_id, chunk_index)
-		VALUES ($1, $2, $3, $4, $5::FLOAT[%d], $6, $7, $8)
+	query := fmt.Sprintf(`INSERT INTO vdb (chunk_id, source_node_id, source, source_uri, content, embedding, created_at, doc_id, chunk_index)
+		VALUES ($1, $2, $3, $4, $5, $6::FLOAT[%d], $7, $8, $9)
 		ON CONFLICT (chunk_id) DO UPDATE SET
 			source_node_id=excluded.source_node_id,
 			source=excluded.source,
+			source_uri=excluded.source_uri,
 			content=excluded.content,
 			embedding=excluded.embedding,
 			created_at=excluded.created_at,
 			doc_id=excluded.doc_id,
 			chunk_index=excluded.chunk_index`, s.dimension)
 	_, err := s.db.Exec(query,
-		chunk.ChunkID, chunk.SourceNodeID, chunk.Source, chunk.Content,
+		chunk.ChunkID, chunk.SourceNodeID, chunk.Source, chunk.SourceURI, chunk.Content,
 		string(arrJSON), chunk.CreatedAt, chunk.DocID, chunk.ChunkIndex)
 	return err
 }
 
 // GetChunk retrieves a chunk by its chunk_id.
 func (s *DuckDBVectorStore) GetChunk(chunkID string) (*model.Chunk, error) {
-	query := `SELECT chunk_id, source_node_id, source, content,
+	query := `SELECT chunk_id, source_node_id, source, source_uri, content,
 		created_at, doc_id, chunk_index
 		FROM vdb WHERE chunk_id = $1`
 	row := s.db.QueryRow(query, chunkID)
 
 	var c model.Chunk
 	var contentNull sql.NullString
-	err := row.Scan(&c.ChunkID, &c.SourceNodeID, &c.Source, &contentNull,
+	err := row.Scan(&c.ChunkID, &c.SourceNodeID, &c.Source, &c.SourceURI, &contentNull,
 		&c.CreatedAt, &c.DocID, &c.ChunkIndex)
 	if err != nil {
 		return nil, fmt.Errorf("get chunk %s: %w", chunkID, err)

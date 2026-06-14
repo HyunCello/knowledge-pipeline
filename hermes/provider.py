@@ -9,7 +9,7 @@ import os
 import subprocess
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional, Union
 
 logger = logging.getLogger("hermes.memory.hyuncello_kg")
 
@@ -36,7 +36,9 @@ class HyuncelloKGMemoryProvider:
         self._agent_context = kwargs.get("agent_context", "primary")
         self._hermes_home = kwargs.get("hermes_home", os.path.expanduser("~/.hermes"))
         self._shutdown_flag = False
-        self._sync_thread: threading.Thread | None = None
+        self._sync_thread: Optional[threading.Thread] = None
+        self._prefetch_cache = None
+        self._prefetch_thread: Optional[threading.Thread] = None
 
         # 설정 로드
         self._config = {}
@@ -53,7 +55,7 @@ class HyuncelloKGMemoryProvider:
         else:
             logger.info(f"HyuncelloKG 초기화: session={session_id}, bin={_GO_BIN}")
 
-    def _go_call(self, *args: str, input_data: str = "") -> dict | list | None:
+    def _go_call(self, *args: str, input_data: str = "") -> Union[dict, list, None]:
         """Go 바이너리 subprocess 호출 → JSON 파싱"""
         cmd = [str(_GO_BIN)] + list(args) + ["--db", str(_DUCKDB_PATH)]
         try:
@@ -198,13 +200,38 @@ class HyuncelloKGMemoryProvider:
     # ── Lifecycle hooks ──
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
-        pass  # prefetch는 현재 Go 미지원, 향후 구현
+        """매 턴 시작 시 prefetch 캐시 대기"""
+        if hasattr(self, '_prefetch_thread') and self._prefetch_thread and self._prefetch_thread.is_alive():
+            self._prefetch_thread.join(timeout=3.0)
 
     def prefetch(self, query: str, *, session_id: str = "", **kwargs) -> str:
-        return ""
+        """대화 시작 시 KG에서 관련 컨텍스트 prefetch"""
+        result = self._go_call("query", query, "--json", "--top-k", "5")
+        if result is None or not isinstance(result, dict):
+            return ""
+
+        results = result.get("search_results", [])
+        if not results:
+            return ""
+
+        lines = ["[KG Prefetch] 관련 지식:"]
+        for r in results[:5]:
+            src = r.get("source", "?")
+            content = r.get("content", "")[:200]
+            score = r.get("score", 0)
+            lines.append(f"  [{src}] {content} (score={score:.4f})")
+
+        return "\n".join(lines) + "\n"
 
     def queue_prefetch(self, query: str, *, session_id: str = "", **kwargs) -> None:
-        pass
+        """비동기 prefetch — 결과는 다음 system_prompt_block에서 반영"""
+        def _do_prefetch():
+            result = self._go_call("query", query, "--json", "--top-k", "5")
+            if result and isinstance(result, dict):
+                self._prefetch_cache = result
+        self._prefetch_cache = None
+        self._prefetch_thread = threading.Thread(target=_do_prefetch, daemon=True, name="kg-prefetch")
+        self._prefetch_thread.start()
 
     def alembic(self, user_content: str, assistant_content: str, *, session_id: str = "", messages=None, **kwargs) -> None:
         if self._shutdown_flag:

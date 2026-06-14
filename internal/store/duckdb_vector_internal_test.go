@@ -21,6 +21,7 @@ func initVectorSchema(t *testing.T, store *DuckDBVectorStore) {
 			chunk_id        VARCHAR PRIMARY KEY,
 			source_node_id  VARCHAR,
 			source          VARCHAR,
+			source_uri      VARCHAR DEFAULT '',
 			content         TEXT,
 			embedding       FLOAT[%d],
 			created_at      BIGINT,

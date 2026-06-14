@@ -6,8 +6,8 @@ import (
 	"log"
 	"strings"
 
+	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/model"
-	"github.com/hyuncello/kg/internal/store"
 )
 
 // SlackIngestResult holds counts from a Slack ingest run.
@@ -40,8 +40,10 @@ func NewSlackIngester(apiToken string, channelIDs []string, limit int, dryRun bo
 	}
 }
 
-// Ingest runs the full Slack → KG pipeline.
-func (si *SlackIngester) Ingest(ctx context.Context, gs store.GraphStore) (*SlackIngestResult, error) {
+// Ingest runs the full Slack → KG+VDB pipeline.
+// Structured metadata (channels, users) goes directly to KG.
+// Message content is chunked → embedded to VDB + NER extracted to KG in parallel.
+func (si *SlackIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) (*SlackIngestResult, error) {
 	result := &SlackIngestResult{}
 
 	// 1. AuthTest — validate token
@@ -75,9 +77,10 @@ func (si *SlackIngester) Ingest(ctx context.Context, gs store.GraphStore) (*Slac
 	result.UsersFetched = len(userCache)
 	log.Printf("[slack] Cached %d users", len(userCache))
 
-	// Collect all nodes and edges
-	var nodes []model.Node
-	var edges []model.Edge
+	// Collect structured nodes (channels, users) and source docs for chunking
+	var structNodes []model.Node
+	var structEdges []model.Edge
+	var sourceDocs []chunk.SourceDoc
 	userNodesSeen := make(map[string]bool)
 
 	// 4. Per-channel processing
@@ -132,9 +135,9 @@ func (si *SlackIngester) Ingest(ctx context.Context, gs store.GraphStore) (*Slac
 		}
 		totalMessages += len(validMsgs)
 
-		// c. Channel node
+		// c. Channel node (structured metadata)
 		channelNode := MapSlackChannelToNode(ch)
-		nodes = append(nodes, channelNode)
+		structNodes = append(structNodes, channelNode)
 		channelNodeID := channelNode.NodeID
 
 		// d. User nodes from cache (deduped across channels)
@@ -146,83 +149,80 @@ func (si *SlackIngester) Ingest(ctx context.Context, gs store.GraphStore) (*Slac
 			if !userNodesSeen[userID] {
 				user, ok := userCache[userID]
 				if ok {
-					nodes = append(nodes, MapSlackUserToNode(user))
+					structNodes = append(structNodes, MapSlackUserToNode(user))
 					userNodesSeen[userID] = true
 				}
 			}
 		}
 
-		// e. Message nodes
+		// e. Build source docs from messages for chunking → VDB+KG pipeline
 		for _, msg := range validMsgs {
-			nodes = append(nodes, MapSlackMessageToNode(msg, ch.Name))
-		}
+			authorName := ""
+			if user, ok := userCache[msg.User]; ok {
+				authorName = user.RealName
+				if authorName == "" {
+					authorName = user.Name
+				}
+			}
 
-		// f. Message edges
-		for _, msg := range validMsgs {
+			sourceURI := fmt.Sprintf("https://slack.com/channels/%s/p%s", ch.ID, strings.ReplaceAll(msg.TS, ".", ""))
+			sourceDocs = append(sourceDocs, chunk.SourceDoc{
+				ID:      slackNodeID("message", msg.TS),
+				Content: msg.Text,
+				Meta: map[string]string{
+					"channel":    ch.Name,
+					"author":     authorName,
+					"source_uri": sourceURI,
+				},
+			})
+
+			// f. Structured edges: posted_in, authored_by
 			authorNodeID := ""
 			if msg.User != "" {
 				authorNodeID = slackNodeID("user", msg.User)
 			}
 			msgEdges := BuildSlackMessageEdges(msg, channelNodeID, authorNodeID)
-			edges = append(edges, msgEdges...)
+			structEdges = append(structEdges, msgEdges...)
 		}
-
-		// Optional: channel → member edges
-		// (We could fetch conversations.members here, but for Phase 1 we skip
-		// to avoid extra API calls. Members are implicitly connected via posted_in edges.)
 	}
 
 	result.MessagesFetched = totalMessages
-	log.Printf("[slack] Generated %d nodes, %d edges from Slack data", len(nodes), len(edges))
+	log.Printf("[slack] Generated %d structured nodes, %d edges, %d source docs",
+		len(structNodes), len(structEdges), len(sourceDocs))
 
 	// 5. Dry-run check
 	if si.dryRun {
 		log.Printf("[slack] Dry-run mode: skipping DB writes")
-		result.NodesUpserted = len(nodes)
-		result.EdgesUpserted = len(edges)
+		result.NodesUpserted = len(structNodes)
+		result.EdgesUpserted = len(structEdges)
 		return result, nil
 	}
 
-	// 6. Sequential upsert — error → log + continue
-	nodesUpserted := 0
-	for _, n := range nodes {
-		created, err := gs.UpsertNode(&n)
-		if err != nil {
-			log.Printf("[slack] Error upserting node %s (type=%s src=%s desc_len=%d prov_len=%d): %v",
-				n.NodeID, n.EntityType, n.Source, len(n.Description), len(n.Provenance), err)
-			// Debug: dump actual field values for first 5 errors
-			if result.Errors < 5 {
-				log.Printf("[slack]   DEBUG desc=%q", n.Description)
-				log.Printf("[slack]   DEBUG prov=%q", n.Provenance)
-				log.Printf("[slack]   DEBUG aliases=%v", n.Aliases)
-				log.Printf("[slack]   DEBUG sourceURI=%q rank=%q createdBy=%q", n.SourceURI, n.Rank, n.CreatedBy)
-			}
-			result.Errors++
-			continue
-		}
-		nodesUpserted++
-		if created {
-			log.Printf("[slack]   Created node: [%s] %s", n.EntityType, truncateStr(n.Description, 60))
-		}
+	// 6. Upsert structured metadata directly to KG
+	nodesUpserted, edgesUpserted, err := pipeline.UpsertStructuredNodes(ctx, structNodes, structEdges)
+	if err != nil {
+		log.Printf("[slack] Error upserting structured nodes: %v", err)
 	}
 	result.NodesUpserted = nodesUpserted
-	log.Printf("[slack] Upserted %d nodes", nodesUpserted)
+	result.EdgesUpserted = edgesUpserted
+	log.Printf("[slack] Upserted %d structured nodes, %d edges", nodesUpserted, edgesUpserted)
 
-	edgesUpserted := 0
-	for _, e := range edges {
-		created, err := gs.UpsertEdge(&e)
+	// 7. Chunk source docs → VDB + NER pipeline
+	if len(sourceDocs) > 0 && pipeline.Chunk != nil {
+		chunks, err := pipeline.Chunk.Chunk(ctx, "slack", sourceDocs)
 		if err != nil {
-			log.Printf("[slack] Error upserting edge %s: %v", e.EdgeID, err)
-			result.Errors++
-			continue
-		}
-		edgesUpserted++
-		if created {
-			log.Printf("[slack]   Created edge: %s —%s→ %s", e.SourceID, e.Relation, e.TargetID)
+			log.Printf("[slack] Error chunking source docs: %v", err)
+		} else if len(chunks) > 0 {
+			vdbCount, nerNodes, nerEdges, err := pipeline.ProcessChunks(ctx, chunks)
+			if err != nil {
+				log.Printf("[slack] Error in chunk pipeline: %v", err)
+			}
+			log.Printf("[slack] Chunk pipeline: %d VDB, %d NER nodes, %d NER edges",
+				vdbCount, nerNodes, nerEdges)
+			result.NodesUpserted += nerNodes
+			result.EdgesUpserted += nerEdges
 		}
 	}
-	result.EdgesUpserted = edgesUpserted
-	log.Printf("[slack] Upserted %d edges", edgesUpserted)
 
 	return result, nil
 }

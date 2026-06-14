@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"log"
 
+	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/model"
-	"github.com/hyuncello/kg/internal/store"
 )
 
 // Default 조회 DB and 종료 DB IDs
@@ -21,14 +21,15 @@ type NotionIngestResult struct {
 	ReviewPagesFetched   int
 	NodesUpserted        int
 	EdgesUpserted        int
+	VDBChunks            int
 }
 
-// NotionIngester fetches data from Notion and inserts it into the KG.
+// NotionIngester fetches data from Notion and inserts it into the KG+VDB.
 type NotionIngester struct {
-	client  *NotionClient
-	dbs     []string // database IDs to ingest
-	limit   int
-	dryRun  bool
+	client *NotionClient
+	dbs    []string // database IDs to ingest
+	limit  int
+	dryRun bool
 }
 
 // NewNotionIngester creates a new NotionIngester.
@@ -41,8 +42,10 @@ func NewNotionIngester(apiKey string, dbs []string, limit int, dryRun bool) *Not
 	}
 }
 
-// Ingest runs the full Notion → KG pipeline.
-func (ni *NotionIngester) Ingest(ctx context.Context, gs store.GraphStore) (*NotionIngestResult, error) {
+// Ingest runs the full Notion → KG+VDB pipeline.
+// Structured metadata (databases, pages, persons) → KG directly.
+// Page content → chunk → VDB+NER in parallel.
+func (ni *NotionIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) (*NotionIngestResult, error) {
 	result := &NotionIngestResult{}
 
 	// Default to both DBs if none specified
@@ -71,8 +74,9 @@ func (ni *NotionIngester) Ingest(ctx context.Context, gs store.GraphStore) (*Not
 
 	log.Printf("[notion] Total pages fetched: %d", len(allPages))
 
-	// Build nodes from pages
-	var nodes []model.Node
+	// Build structured nodes (databases, pages, persons)
+	var structNodes []model.Node
+	var structEdges []model.Edge
 	personSeen := make(map[string]bool)
 
 	// Create database nodes
@@ -81,74 +85,80 @@ func (ni *NotionIngester) Ingest(ctx context.Context, gs store.GraphStore) (*Not
 			ID:  dbID,
 			URL: fmt.Sprintf("https://www.notion.so/%s", dbID[:8]),
 		}
-		nodes = append(nodes, MapDatabaseToNode(db))
+		structNodes = append(structNodes, MapDatabaseToNode(db))
 	}
 
 	// Create page nodes and person nodes
 	for _, page := range allPages {
-		nodes = append(nodes, MapPageToNode(page))
+		structNodes = append(structNodes, MapPageToNode(page))
 
-		// Create person nodes from people properties
 		personNodes := BuildPersonNodes(page)
 		for _, pn := range personNodes {
 			if !personSeen[pn.NodeID] {
-				nodes = append(nodes, pn)
+				structNodes = append(structNodes, pn)
 				personSeen[pn.NodeID] = true
 			}
 		}
 	}
 
-	// Build edges from pages
-	var edges []model.Edge
+	// Build structured edges
 	for _, page := range allPages {
-		edges = append(edges, BuildPageEdges(page)...)
+		structEdges = append(structEdges, BuildPageEdges(page)...)
 	}
 
-	log.Printf("[notion] Generated %d nodes, %d edges from Notion data", len(nodes), len(edges))
+	// Build source docs from page properties for chunking (VDB)
+	var sourceDocs []chunk.SourceDoc
+	for _, page := range allPages {
+		title := getTitle(page)
+		if title == "" {
+			continue
+		}
+		sourceDocs = append(sourceDocs, chunk.SourceDoc{
+			ID:      page.ID,
+			Content: title,
+			Meta: map[string]string{
+				"title":      title,
+				"source_uri": page.URL,
+			},
+		})
+	}
+
+	log.Printf("[notion] Generated %d structured nodes, %d edges, %d source docs",
+		len(structNodes), len(structEdges), len(sourceDocs))
 
 	if ni.dryRun {
 		log.Printf("[notion] Dry-run mode: skipping DB writes")
-		result.NodesUpserted = len(nodes)
-		result.EdgesUpserted = len(edges)
+		result.NodesUpserted = len(structNodes)
+		result.EdgesUpserted = len(structEdges)
 		return result, nil
 	}
 
-	// Need GraphStore for actual writes
-	if gs == nil {
-		return nil, fmt.Errorf("GraphStore is required for non-dry-run ingest")
-	}
-
-	// Upsert nodes
-	nodesUpserted := 0
-	for _, n := range nodes {
-		created, err := gs.UpsertNode(&n)
-		if err != nil {
-			log.Printf("[notion] Error upserting node %s: %v", n.NodeID, err)
-			continue
-		}
-		nodesUpserted++
-		if created {
-			log.Printf("[notion]   Created node: [%s] %s", n.EntityType, truncateStr(n.Description, 60))
-		}
+	// Upsert structured metadata directly to KG
+	nodesUpserted, edgesUpserted, err := pipeline.UpsertStructuredNodes(ctx, structNodes, structEdges)
+	if err != nil {
+		log.Printf("[notion] Error upserting structured nodes: %v", err)
 	}
 	result.NodesUpserted = nodesUpserted
-	log.Printf("[notion] Upserted %d nodes", nodesUpserted)
+	result.EdgesUpserted = edgesUpserted
+	log.Printf("[notion] Upserted %d structured nodes, %d edges", nodesUpserted, edgesUpserted)
 
-	// Upsert edges
-	edgesUpserted := 0
-	for _, e := range edges {
-		created, err := gs.UpsertEdge(&e)
+	// Chunk page content → VDB + NER pipeline
+	if len(sourceDocs) > 0 && pipeline.Chunk != nil {
+		chunks, err := pipeline.Chunk.Chunk(ctx, "notion", sourceDocs)
 		if err != nil {
-			log.Printf("[notion] Error upserting edge %s: %v", e.EdgeID, err)
-			continue
-		}
-		edgesUpserted++
-		if created {
-			log.Printf("[notion]   Created edge: %s —%s→ %s", e.SourceID, e.Relation, e.TargetID)
+			log.Printf("[notion] Error chunking source docs: %v", err)
+		} else if len(chunks) > 0 {
+			vdbCount, nerNodes, nerEdges, err := pipeline.ProcessChunks(ctx, chunks)
+			if err != nil {
+				log.Printf("[notion] Error in chunk pipeline: %v", err)
+			}
+			log.Printf("[notion] Chunk pipeline: %d VDB, %d NER nodes, %d NER edges",
+				vdbCount, nerNodes, nerEdges)
+			result.VDBChunks = vdbCount
+			result.NodesUpserted += nerNodes
+			result.EdgesUpserted += nerEdges
 		}
 	}
-	result.EdgesUpserted = edgesUpserted
-	log.Printf("[notion] Upserted %d edges", edgesUpserted)
 
 	return result, nil
 }

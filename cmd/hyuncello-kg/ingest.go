@@ -7,10 +7,47 @@ import (
 	"strings"
 
 	"github.com/hyuncello/kg/config"
+	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/ingest"
 	"github.com/hyuncello/kg/internal/store"
 	"github.com/spf13/cobra"
 )
+
+// newPipeline creates an IngestPipeline with GraphStore + VectorStore.
+// Returns the pipeline, a cleanup function, or an error.
+func newPipeline(dbPath string, chunker chunk.SourceChunker) (*ingest.IngestPipeline, func(), error) {
+	if dbPath == "" {
+		cfg, err := config.Load("")
+		if err != nil {
+			return nil, nil, fmt.Errorf("load config: %w", err)
+		}
+		dbPath = cfg.DBPath
+	}
+
+	gs, err := store.NewDuckDBGraphStore(dbPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open graph store: %w", err)
+	}
+
+	vs, err := store.NewDuckDBVectorStore(dbPath, "", "", "", 0)
+	if err != nil {
+		gs.Close()
+		return nil, nil, fmt.Errorf("open vector store: %w", err)
+	}
+
+	pipeline := ingest.NewIngestPipeline(
+		gs, vs, nil, /* NER — TODO: wire up extract pipeline */
+		chunker,
+		ingest.DefaultPipelineConfig(),
+	)
+
+	cleanup := func() {
+		vs.Close()
+		gs.Close()
+	}
+
+	return pipeline, cleanup, nil
+}
 
 func newIngestCmd() *cobra.Command {
 	var (
@@ -101,22 +138,13 @@ func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, db
 		return nil
 	}
 
-	// Need GraphStore for actual writes
-	if dbPath == "" {
-		cfg, err := config.Load("")
-		if err != nil {
-			return fmt.Errorf("load config: %w", err)
-		}
-		dbPath = cfg.DBPath
-	}
-
-	gs, err := store.NewDuckDBGraphStore(dbPath)
+	pipeline, cleanup, err := newPipeline(dbPath, chunk.NewLinearChunker())
 	if err != nil {
-		return fmt.Errorf("open graph store: %w", err)
+		return err
 	}
-	defer gs.Close()
+	defer cleanup()
 
-	result, err := ingester.Ingest(ctx, gs)
+	result, err := ingester.Ingest(ctx, pipeline)
 	if err != nil {
 		return fmt.Errorf("linear ingest: %w", err)
 	}
@@ -162,22 +190,13 @@ func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, 
 		return nil
 	}
 
-	// Need GraphStore for actual writes
-	if dbPath == "" {
-		cfg, err := config.Load("")
-		if err != nil {
-			return fmt.Errorf("load config: %w", err)
-		}
-		dbPath = cfg.DBPath
-	}
-
-	gs, err := store.NewDuckDBGraphStore(dbPath)
+	pipeline, cleanup, err := newPipeline(dbPath, chunk.NewNotionChunker())
 	if err != nil {
-		return fmt.Errorf("open graph store: %w", err)
+		return err
 	}
-	defer gs.Close()
+	defer cleanup()
 
-	result, err := ingester.Ingest(ctx, gs)
+	result, err := ingester.Ingest(ctx, pipeline)
 	if err != nil {
 		return fmt.Errorf("notion ingest: %w", err)
 	}
@@ -228,22 +247,13 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 		return nil
 	}
 
-	// Need GraphStore for actual writes
-	if dbPath == "" {
-		cfg, err := config.Load("")
-		if err != nil {
-			return fmt.Errorf("load config: %w", err)
-		}
-		dbPath = cfg.DBPath
-	}
-
-	gs, err := store.NewDuckDBGraphStore(dbPath)
+	pipeline, cleanup, err := newPipeline(dbPath, chunk.NewSlackChunker())
 	if err != nil {
-		return fmt.Errorf("open graph store: %w", err)
+		return err
 	}
-	defer gs.Close()
+	defer cleanup()
 
-	result, err := ingester.Ingest(ctx, gs)
+	result, err := ingester.Ingest(ctx, pipeline)
 	if err != nil {
 		return fmt.Errorf("slack ingest: %w", err)
 	}

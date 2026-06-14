@@ -6,14 +6,14 @@ import (
 	"log"
 	"unicode/utf8"
 
+	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/model"
-	"github.com/hyuncello/kg/internal/store"
 )
 
 // DefaultTeamID is the SW2 team ID.
 const DefaultTeamID = "4b31f949-d74c-4ee6-a857-65e449ffef80"
 
-// LinearIngester fetches data from Linear and inserts it into the KG.
+// LinearIngester fetches data from Linear and inserts it into the KG+VDB.
 type LinearIngester struct {
 	client *LinearClient
 	teamID string
@@ -39,10 +39,13 @@ type IngestResult struct {
 	UsersFetched    int
 	NodesUpserted   int
 	EdgesUpserted   int
+	VDBChunks       int
 }
 
-// Ingest runs the full Linear → KG pipeline.
-func (li *LinearIngester) Ingest(ctx context.Context, gs store.GraphStore) (*IngestResult, error) {
+// Ingest runs the full Linear → KG+VDB pipeline.
+// Structured metadata (team, users, projects, issues, states, labels) → KG directly.
+// Issue descriptions → chunk → VDB+NER in parallel.
+func (li *LinearIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) (*IngestResult, error) {
 	result := &IngestResult{}
 
 	// 1. Fetch team info
@@ -51,7 +54,7 @@ func (li *LinearIngester) Ingest(ctx context.Context, gs store.GraphStore) (*Ing
 		return nil, fmt.Errorf("fetch team: %w", err)
 	}
 	result.TeamFetched = true
-	log.Printf("Fetched team: %s (%s)", team.Name, team.Key)
+	log.Printf("[linear] Fetched team: %s (%s)", team.Name, team.Key)
 
 	// 2. Fetch issues with pagination
 	issues, err := li.client.GetIssues(ctx, li.teamID, li.limit)
@@ -59,7 +62,7 @@ func (li *LinearIngester) Ingest(ctx context.Context, gs store.GraphStore) (*Ing
 		return nil, fmt.Errorf("fetch issues: %w", err)
 	}
 	result.IssuesFetched = len(issues)
-	log.Printf("Fetched %d issues", len(issues))
+	log.Printf("[linear] Fetched %d issues", len(issues))
 
 	// 3. Fetch projects
 	projects, err := li.client.GetProjects(ctx, li.teamID)
@@ -67,7 +70,7 @@ func (li *LinearIngester) Ingest(ctx context.Context, gs store.GraphStore) (*Ing
 		return nil, fmt.Errorf("fetch projects: %w", err)
 	}
 	result.ProjectsFetched = len(projects)
-	log.Printf("Fetched %d projects", len(projects))
+	log.Printf("[linear] Fetched %d projects", len(projects))
 
 	// 4. Fetch users
 	users, err := li.client.GetUsers(ctx, li.teamID)
@@ -75,21 +78,21 @@ func (li *LinearIngester) Ingest(ctx context.Context, gs store.GraphStore) (*Ing
 		return nil, fmt.Errorf("fetch users: %w", err)
 	}
 	result.UsersFetched = len(users)
-	log.Printf("Fetched %d users", len(users))
+	log.Printf("[linear] Fetched %d users", len(users))
 
-	// 5. Build nodes
-	var nodes []model.Node
+	// 5. Build structured nodes (team, users, projects, issues, states, labels)
+	var structNodes []model.Node
+	var structEdges []model.Edge
 
-	nodes = append(nodes, MapTeamToNode(*team))
-
+	structNodes = append(structNodes, MapTeamToNode(*team))
 	for _, u := range users {
-		nodes = append(nodes, MapUserToNode(u))
+		structNodes = append(structNodes, MapUserToNode(u))
 	}
 	for _, p := range projects {
-		nodes = append(nodes, MapProjectToNode(p))
+		structNodes = append(structNodes, MapProjectToNode(p))
 	}
 	for _, iss := range issues {
-		nodes = append(nodes, MapIssueToNode(iss))
+		structNodes = append(structNodes, MapIssueToNode(iss))
 	}
 
 	// Dedupe states and labels
@@ -104,63 +107,74 @@ func (li *LinearIngester) Ingest(ctx context.Context, gs store.GraphStore) (*Ing
 		}
 	}
 	for _, s := range stateMap {
-		nodes = append(nodes, MapStateToNode(s))
+		structNodes = append(structNodes, MapStateToNode(s))
 	}
 	for _, l := range labelMap {
-		nodes = append(nodes, MapLabelToNode(l))
+		structNodes = append(structNodes, MapLabelToNode(l))
 	}
 
-	// 6. Build edges
-	var edges []model.Edge
-
-	edges = append(edges, BuildTeamEdges(*team, users)...)
+	// 6. Build structured edges
+	structEdges = append(structEdges, BuildTeamEdges(*team, users)...)
 	for _, p := range projects {
-		edges = append(edges, BuildProjectEdges(p)...)
+		structEdges = append(structEdges, BuildProjectEdges(p)...)
 	}
 	for _, iss := range issues {
-		edges = append(edges, BuildIssueEdges(iss)...)
+		structEdges = append(structEdges, BuildIssueEdges(iss)...)
 	}
 
-	log.Printf("Generated %d nodes, %d edges from Linear data", len(nodes), len(edges))
+	// 7. Build source docs from issue descriptions for chunking
+	var sourceDocs []chunk.SourceDoc
+	for _, iss := range issues {
+		if iss.Description == "" {
+			continue
+		}
+		sourceDocs = append(sourceDocs, chunk.SourceDoc{
+			ID:      fmt.Sprintf("linear-issue-%s", iss.ID),
+			Content: iss.Title + "\n\n" + iss.Description,
+			Meta: map[string]string{
+				"title":      iss.Title,
+				"state":      iss.State.Name,
+				"source_uri": iss.URL,
+			},
+		})
+	}
+
+	log.Printf("[linear] Generated %d structured nodes, %d edges, %d source docs",
+		len(structNodes), len(structEdges), len(sourceDocs))
 
 	if li.dryRun {
-		log.Printf("Dry-run mode: skipping DB writes")
-		result.NodesUpserted = len(nodes)
-		result.EdgesUpserted = len(edges)
+		log.Printf("[linear] Dry-run mode: skipping DB writes")
+		result.NodesUpserted = len(structNodes)
+		result.EdgesUpserted = len(structEdges)
 		return result, nil
 	}
 
-	// 7. Upsert nodes
-	nodesUpserted := 0
-	for _, n := range nodes {
-		created, err := gs.UpsertNode(&n)
-		if err != nil {
-			log.Printf("Error upserting node %s: %v", n.NodeID, err)
-			continue
-		}
-		nodesUpserted++
-		if created {
-			log.Printf("  Created node: [%s] %s", n.EntityType, truncateStr(n.Description, 60))
-		}
+	// 8. Upsert structured metadata directly to KG
+	nodesUpserted, edgesUpserted, err := pipeline.UpsertStructuredNodes(ctx, structNodes, structEdges)
+	if err != nil {
+		log.Printf("[linear] Error upserting structured nodes: %v", err)
 	}
 	result.NodesUpserted = nodesUpserted
-	log.Printf("Upserted %d nodes", nodesUpserted)
+	result.EdgesUpserted = edgesUpserted
+	log.Printf("[linear] Upserted %d structured nodes, %d edges", nodesUpserted, edgesUpserted)
 
-	// 8. Upsert edges
-	edgesUpserted := 0
-	for _, e := range edges {
-		created, err := gs.UpsertEdge(&e)
+	// 9. Chunk issue descriptions → VDB + NER pipeline
+	if len(sourceDocs) > 0 && pipeline.Chunk != nil {
+		chunks, err := pipeline.Chunk.Chunk(ctx, "linear", sourceDocs)
 		if err != nil {
-			log.Printf("Error upserting edge %s: %v", e.EdgeID, err)
-			continue
-		}
-		edgesUpserted++
-		if created {
-			log.Printf("  Created edge: %s —%s→ %s", e.SourceID, e.Relation, e.TargetID)
+			log.Printf("[linear] Error chunking source docs: %v", err)
+		} else if len(chunks) > 0 {
+			vdbCount, nerNodes, nerEdges, err := pipeline.ProcessChunks(ctx, chunks)
+			if err != nil {
+				log.Printf("[linear] Error in chunk pipeline: %v", err)
+			}
+			log.Printf("[linear] Chunk pipeline: %d VDB, %d NER nodes, %d NER edges",
+				vdbCount, nerNodes, nerEdges)
+			result.VDBChunks = vdbCount
+			result.NodesUpserted += nerNodes
+			result.EdgesUpserted += nerEdges
 		}
 	}
-	result.EdgesUpserted = edgesUpserted
-	log.Printf("Upserted %d edges", edgesUpserted)
 
 	return result, nil
 }

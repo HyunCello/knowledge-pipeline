@@ -119,14 +119,18 @@ type SlackAuthTestResponse struct {
 	Error string `json:"error,omitempty"`
 }
 
-// SlackChannel represents a Slack channel (conversation).
+// SlackChannel represents a Slack channel or DM conversation.
 type SlackChannel struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	IsChannel   bool   `json:"is_channel"`
-	IsPrivate   bool   `json:"is_private"`
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	IsChannel   bool        `json:"is_channel"`
+	IsPrivate   bool        `json:"is_private"`
+	IsIM        bool        `json:"is_im"`
+	IsMPIM      bool        `json:"is_mpim"`
+	IsGroup     bool        `json:"is_group"`
+	User        string      `json:"user"`       // for DMs: the other user's ID
 	Created     json.Number `json:"created"`
-	NumMembers  int    `json:"num_members"`
+	NumMembers  int         `json:"num_members"`
 }
 
 // SlackMessage represents a Slack message.

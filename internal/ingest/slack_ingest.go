@@ -53,8 +53,8 @@ func (si *SlackIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) (
 	}
 	log.Printf("[slack] Authenticated as %s in workspace %s (%s)", authResp.User, authResp.Team, authResp.URL)
 
-	// 2. GetChannels — fetch all channels, then filter if channelIDs specified
-	allChannels, err := si.client.GetChannels(ctx, "public_channel,private_channel", 0)
+	// 2. GetChannels — fetch all channels + DMs, then filter if channelIDs specified
+	allChannels, err := si.client.GetChannels(ctx, "public_channel,private_channel,im,mpim", 0)
 	if err != nil {
 		return nil, fmt.Errorf("fetch channels: %w", err)
 	}
@@ -86,7 +86,26 @@ func (si *SlackIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) (
 	// 4. Per-channel processing
 	totalMessages := 0
 	for _, ch := range channels {
-		log.Printf("[slack] Processing channel: %s (%s)", ch.Name, ch.ID)
+		// For DMs, build a readable channel name from the other user's real name
+		channelName := ch.Name
+		if ch.IsIM && channelName == "" {
+			channelName = "dm-" + ch.ID
+			if otherUser, ok := userCache[ch.User]; ok {
+				dn := otherUser.RealName
+				if dn == "" {
+					dn = otherUser.Name
+				}
+				channelName = "dm-" + dn
+			}
+			// Set ch.Name so MapSlackChannelToNode uses the resolved name
+			ch.Name = channelName
+		}
+		if ch.IsMPIM && channelName == "" {
+			channelName = "mpim-" + ch.ID
+			ch.Name = channelName
+		}
+
+		log.Printf("[slack] Processing channel: %s (%s)", channelName, ch.ID)
 
 		// a. GetAllChannelHistory — fetch messages (limit applied)
 		msgs, err := si.client.GetAllChannelHistory(ctx, ch.ID, si.limit)
@@ -170,7 +189,7 @@ func (si *SlackIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) (
 				ID:      slackNodeID("message", msg.TS),
 				Content: msg.Text,
 				Meta: map[string]string{
-					"channel":    ch.Name,
+					"channel":    channelName,
 					"author":     authorName,
 					"source_uri": sourceURI,
 				},
@@ -242,7 +261,7 @@ func isSocialFunChannel(name string) bool {
 }
 
 // filterChannels filters the channel list by channelIDs if specified,
-// and always excludes social-fun channels.
+// and always excludes social-fun channels. DMs and MPIMs pass the social-fun filter.
 func (si *SlackIngester) filterChannels(all []SlackChannel) []SlackChannel {
 	idSet := make(map[string]bool)
 	for _, id := range si.channelIDs {
@@ -251,9 +270,11 @@ func (si *SlackIngester) filterChannels(all []SlackChannel) []SlackChannel {
 
 	var filtered []SlackChannel
 	for _, ch := range all {
-		// Always skip social-fun channels
-		if isSocialFunChannel(ch.Name) {
-			continue
+		// DMs and group DMs always pass the social-fun filter
+		if !ch.IsIM && !ch.IsMPIM {
+			if isSocialFunChannel(ch.Name) {
+				continue
+			}
 		}
 		// If channelIDs specified, only include matching channels
 		if len(si.channelIDs) > 0 {

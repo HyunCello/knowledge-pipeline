@@ -61,25 +61,49 @@ func slackTSToTime(ts string) string {
 }
 
 // MapSlackChannelToNode converts a SlackChannel to a KG Node.
+// For DMs, use dm- prefixed name; for regular channels, use the channel name.
 func MapSlackChannelToNode(ch SlackChannel) model.Node {
+	desc := ch.Name
+	chType := "channel"
+	sourceURI := fmt.Sprintf("slack://channel/%s", ch.ID)
+
+	if ch.IsIM {
+		chType = "dm"
+		if desc == "" {
+			desc = "dm-" + ch.ID
+		}
+		sourceURI = fmt.Sprintf("slack://im/%s", ch.ID)
+	} else if ch.IsMPIM {
+		chType = "mpim"
+		if desc == "" {
+			desc = "mpim-" + ch.ID
+		}
+		sourceURI = fmt.Sprintf("slack://mpim/%s", ch.ID)
+	}
+
 	prov := map[string]any{
 		"slackId":    ch.ID,
 		"isChannel":  ch.IsChannel,
 		"isPrivate":  ch.IsPrivate,
+		"isIM":       ch.IsIM,
+		"isMPIM":     ch.IsMPIM,
 		"numMembers": ch.NumMembers,
+	}
+	if ch.User != "" {
+		prov["dmUser"] = ch.User
 	}
 	provJSON, _ := json.Marshal(prov)
 
 	return model.Node{
 		NodeID:      slackNodeID("channel", ch.ID),
-		EntityType:  "channel",
-		Description: ch.Name,
+		EntityType:  chType,
+		Description: desc,
 		Source:      slackSource,
 		Category:    "",
 		Confidence:  slackConfidence,
 		Rank:        slackRank,
 		CreatedBy:   slackCreatedBy,
-		SourceURI:   fmt.Sprintf("slack://channel/%s", ch.ID),
+		SourceURI:   sourceURI,
 		ValidFrom:   "",
 		ValidTo:     "",
 		Provenance:  string(provJSON),

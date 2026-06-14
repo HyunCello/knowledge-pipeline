@@ -453,10 +453,14 @@ func TestIsNounTag(t *testing.T) {
 	}{
 		{"NNG,*,T,로봇,*,*,*,*", true},
 		{"NNP,인명,T,박시형,*,*,*,*", true},
+		{"SL,*,F,robot,*,*,*,*", true},
 		{"JX,*,T,은,*,*,*,*", false},
 		{"VV,*,F,하다,*,*,*,*", false},
-		{"Noun", true},
-		{"명사,일반", true},
+		{"NNP", true},
+		{"NNG", true},
+		{"SL", true},
+		{"Noun", false},      // Kiwi tag — not in whitelist
+		{"명사,일반", false},   // Kiwi tag — not in whitelist
 		{"", false},
 	}
 	for _, tt := range tests {
@@ -486,5 +490,41 @@ func TestNounType(t *testing.T) {
 		if got != tt.expected {
 			t.Errorf("nounType(%q) = %q, want %q", tt.feature, got, tt.expected)
 		}
+	}
+}
+
+func TestMergeTiers_SubsumeFilter(t *testing.T) {
+	// Tier2 "에이로봇" should subsume tier3 "에이"
+	// Tier2 "플랫폼" should subsume tier3 "플랫"
+	tier2 := []Entity{
+		{Name: "에이로봇", Type: "proper_noun", Source: "kiwi", Confidence: 0.7, Tier: 2},
+		{Name: "플랫폼", Type: "common_noun", Source: "kiwi", Confidence: 0.5, Tier: 2},
+	}
+	tier3 := []Entity{
+		{Name: "에이", Type: "common_noun", Source: "mecab", Confidence: 0.25, Tier: 3},
+		{Name: "플랫", Type: "common_noun", Source: "mecab", Confidence: 0.25, Tier: 3},
+		{Name: "로보컵", Type: "common_noun", Source: "mecab", Confidence: 0.25, Tier: 3},
+	}
+
+	merged := mergeTiers(nil, tier2, tier3)
+
+	// "에이" and "플랫" should be filtered out (subsumed)
+	// "로보컵" should survive (not a substring of any tier2 entity)
+	names := make(map[string]bool)
+	for _, e := range merged {
+		names[e.Name] = true
+	}
+
+	if names["에이"] {
+		t.Error("expected '에이' to be subsumed by '에이로봇'")
+	}
+	if names["플랫"] {
+		t.Error("expected '플랫' to be subsumed by '플랫폼'")
+	}
+	if !names["로보컵"] {
+		t.Error("expected '로보컵' to survive (not subsumed)")
+	}
+	if len(merged) != 3 {
+		t.Errorf("expected 3 entities, got %d: %v", len(merged), merged)
 	}
 }

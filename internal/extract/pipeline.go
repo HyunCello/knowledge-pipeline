@@ -118,6 +118,20 @@ func mergeTiers(tier1, tier2, tier3 []Entity) []Entity {
 	seen := make(map[string]int) // normalized name → tier that claimed it
 	var result []Entity
 
+	// Collect all claimed names for substring check
+	claimedNames := make([]string, 0)
+
+	// isSubsumed checks if a shorter name is a substring of an already-claimed longer name.
+	// e.g. "에이" is subsumed by "에이로봇", "플랫" is subsumed by "플랫폼"
+	isSubsumed := func(name string) bool {
+		for _, c := range claimedNames {
+			if len(c) > len(name) && strings.Contains(c, name) {
+				return true
+			}
+		}
+		return false
+	}
+
 	// Add tier 1 (GLiNER) — highest priority
 	for _, e := range tier1 {
 		name := normalizeKorean(e.Name)
@@ -125,6 +139,7 @@ func mergeTiers(tier1, tier2, tier3 []Entity) []Entity {
 			seen[name] = 1
 			e.Name = name
 			result = append(result, e)
+			claimedNames = append(claimedNames, name)
 		}
 	}
 
@@ -135,13 +150,15 @@ func mergeTiers(tier1, tier2, tier3 []Entity) []Entity {
 			seen[name] = 2
 			e.Name = name
 			result = append(result, e)
+			claimedNames = append(claimedNames, name)
 		}
 	}
 
 	// Add tier 3 (MeCab) — only if name not already claimed by tier 1 or 2
+	// AND not a substring of an already-claimed longer name
 	for _, e := range tier3 {
 		name := normalizeKorean(e.Name)
-		if _, exists := seen[name]; !exists {
+		if _, exists := seen[name]; !exists && !isSubsumed(name) {
 			seen[name] = 3
 			e.Name = name
 			result = append(result, e)

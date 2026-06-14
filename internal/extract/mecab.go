@@ -174,10 +174,10 @@ func (e *MecabExtractor) extractHeuristic(text string) []Entity {
 	var entities []Entity
 	seen := make(map[string]bool)
 
-	// 1) Korean runs
+	// 1) Korean runs — heuristic min 3 chars (2-char nouns like 로봇/축구 are MeCab's job)
 	koreanRuns := extractKoreanRuns(text)
 	for _, run := range koreanRuns {
-		if len([]rune(run)) >= e.minLen && !seen[run] {
+		if len([]rune(run)) >= 3 && len([]rune(run)) >= e.minLen && !seen[run] {
 			seen[run] = true
 			entities = append(entities, Entity{
 				Name:       run,
@@ -213,7 +213,8 @@ func (e *MecabExtractor) extractHeuristic(text string) []Entity {
 // --- MeCab POS tag classification (legacy feature-string + server tag) ---
 
 // isNounTag returns true for noun-like MeCab features.
-// Accepts both full feature strings ("NNG,*,T,로봇,*,*,*,*") and bare POS tags ("NNG", "Noun").
+// Whitelist: NNP(고유명사), NNG(일반명사), SL(외래어) only.
+// NR(수사), NNBC(의존명사) excluded — too noisy for Korean NER.
 func isNounTag(feature string) bool {
 	if feature == "" {
 		return false
@@ -221,7 +222,7 @@ func isNounTag(feature string) bool {
 	// Bare POS tag from server
 	if !strings.Contains(feature, ",") {
 		switch feature {
-		case "NNG", "NNP", "NNBC", "NR", "Noun", "명사":
+		case "NNP", "NNG", "SL":
 			return true
 		default:
 			return false
@@ -230,7 +231,7 @@ func isNounTag(feature string) bool {
 	// Full MeCab feature string — first comma-separated field is POS tag
 	pos := strings.SplitN(feature, ",", 2)[0]
 	switch pos {
-	case "NNG", "NNP", "NNBC", "NR", "명사", "Noun":
+	case "NNP", "NNG", "SL":
 		return true
 	default:
 		return false
@@ -251,6 +252,8 @@ func nounType(feature string) string {
 			return "proper_noun"
 		case "NNG":
 			return "common_noun"
+		case "SL":
+			return "loanword"
 		default:
 			return "noun"
 		}

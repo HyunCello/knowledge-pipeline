@@ -52,6 +52,7 @@ func (e *LLMExtractor) Extract(text string) (*ExtractResult, error) {
 		return nil, fmt.Errorf("LLM request creation: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "hyuncello-kg/0.1.0")
 	if e.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+e.apiKey)
 	}

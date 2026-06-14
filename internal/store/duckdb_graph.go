@@ -132,14 +132,38 @@ func (s *DuckDBGraphStore) GetNodeByDescription(desc string) (*model.Node, error
 	return n, nil
 }
 
+// isUUID checks if a string looks like a UUID (8-4-4-4-12 hex format).
+func isUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, c := range s {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+		} else {
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // ResolveNodeID takes a string that may be a UUID or a description
 // and returns the actual node UUID. Tries UUID first, then description.
+// Only matches the id column if the value is a valid UUID format —
+// prevents non-UUID ids (legacy bug data) from being returned.
 func (s *DuckDBGraphStore) ResolveNodeID(input string) (string, error) {
-	// Try as UUID first
 	var id string
-	err := s.db.QueryRow(`SELECT id FROM nodes WHERE id = $1`, input).Scan(&id)
-	if err == nil {
-		return id, nil
+	var err error
+	// Try as UUID first — only if input looks like a UUID
+	if isUUID(input) {
+		err = s.db.QueryRow(`SELECT id FROM nodes WHERE id = $1`, input).Scan(&id)
+		if err == nil {
+			return id, nil
+		}
 	}
 	// Fallback: exact description match
 	err = s.db.QueryRow(`SELECT id FROM nodes WHERE description = $1 LIMIT 1`, input).Scan(&id)

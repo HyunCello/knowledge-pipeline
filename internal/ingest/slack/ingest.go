@@ -248,6 +248,11 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 
 	// Inject resolver into the pipeline's NER adapter if applicable
 	if pipeline.NER != nil {
+		if adapter, ok := pipeline.NER.(*ingest.HybridEntityRelationAdapter); ok {
+			adapter.SetResolver(resolver)
+			log.Printf("[slack] IngestFromRaw: entity resolver enabled (%d aliases, %d type overrides)",
+				resolver.AliasCount(), resolver.TypeOverrideCount())
+		}
 		if adapter, ok := pipeline.NER.(*ingest.LLMEntityRelationAdapter); ok {
 			adapter.SetResolver(resolver)
 			log.Printf("[slack] IngestFromRaw: entity resolver enabled (%d aliases, %d type overrides)",

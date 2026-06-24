@@ -34,20 +34,26 @@ Go 코어 + Python provider 래퍼의 2계층 구조. 추출은 LLM(LightRAG 단
 └─────────────────────────────────┘
 ```
 
-`config.yaml`의 `neo4j.uri` 설정 여부로 Neo4j와 DuckDB를 자동 분기한다 (`cmd/hyuncello-kg/stores.go`).
+`config.yaml`의 `neo4j.uri` 설정 여부로 Neo4j와 DuckDB를 자동 분기한다 (`internal/storeinit/stores.go`).
 
 ## 패키지 구조
 
 | 패키지 | 역할 |
 |--------|------|
-| `cmd/hyuncello-kg` | CLI 진입점 (cobra). 11개 서브커맨드 |
-| `config` | YAML + 환경변수 기반 설정 로드 |
+| `cmd/hyuncello-kg` | CLI 진입점 (30라인 — rootCmd + wire) |
+| `internal/cli` | cobra 커맨드 16개 (version/query/stats/hop/get-node/extract/insert/alembic/community/migrate + ingest 6개) |
+| `internal/mcpserver` | MCP 서버 + 8개 도구 (read/write 분리) |
+| `internal/storeinit` | store 팩토리 (OpenStores, OpenGraphStoreOnly) |
+| `config` | YAML + 환경변수 기반 설정 로드 + ReadEnvKeyValue |
 | `internal/model` | Node, Edge, Chunk, SearchResult 도메인 모델 |
-| `internal/store` | GraphStore/VectorStore/SearchStore 인터페이스 + Neo4j/DuckDB 구현 |
-| `internal/ingest` | IngestPipeline: 청크 → (LLM→KG) + (Embed→VDB) 병렬 |
+| `internal/store` | GraphStore/VectorStore/SearchStore 인터페이스 |
+| `internal/store/neo4j` | Neo4j 구현 (graph, search, vector) |
+| `internal/store/duckdb` | DuckDB 구현 (graph, search, vector) |
+| `internal/ingest` | IngestPipeline + 소스별 서브패키지 (slack/linear/notion/rss/kakao) |
 | `internal/extract` | LLMExtractor: LightRAG 단일 패스 (엔티티+관계 동시 추출) |
 | `internal/query` | 4-way 병렬 검색: graph+keyword+vector+community → RRF |
-| `internal/chunk` | SourceChunker 인터페이스 + 소스별 청커 |
+| `internal/chunk` | SourceChunker 인터페이스 + 소스별 청커 (분리) |
+| `internal/textutil` | 문자열 유틸 (Truncate) |
 | `hermes` | Hermes MemoryProvider Python 래퍼 |
 | `ner` | (legacy) Python NER 서버 — 더 이상 사용 안 함 |
 

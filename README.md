@@ -262,49 +262,72 @@ Python 3.10+ 호환 (`Optional[X]` 사용, `X | None` 불가).
 
 ```
 hyuncello_kg/
-├── cmd/hyuncello-kg/          # CLI 진입점 (cobra)
-│   ├── main.go                #   서브커맨드 정의 (query/get-node/hop/insert/extract/alembic/stats/version/community/mcp/migrate)
-│   ├── ingest.go              #   ingest 서브커맨드
-│   ├── stores.go             #   스토어 초기화 (Neo4j 우선, DuckDB fallback)
-│   ├── migrate.go            #   DuckDB → Neo4j 마이그레이션 도구
-│   ├── mcp.go                #   MCP 서버 (mark3labs/mcp-go v0.55.0)
-│   │                         #   8개 도구: get_context, search, get_node, hop,
-│   │                         #   create_node, create_edge, add_observation, stats
-│   │                         #   group_id 네임스페이스 + temporal + context templates
-│   ├── main_test.go          #   단위 테스트
-│   ├── phase3_tdd_test.go    #   reindex 삭제 검증
-│   ├── phase5_tdd_test.go    #   E2E 통합 테스트
-│   └── phase6_tdd_test.go    #   get-node/hop TDD
+├── cmd/hyuncello-kg/          # CLI 진입점 (30라인 — rootCmd + wire)
+│   ├── main.go                #   rootCmd + AddCommand
+│   ├── main_test.go           #   컴파일 검증
+│   ├── phase3_tdd_test.go     #   reindex 삭제 검증
+│   ├── phase5_tdd_test.go     #   E2E 통합 테스트
+│   └── phase6_tdd_test.go     #   get-node/hop TDD
 │
 ├── internal/
-│   ├── model/                 # 도메인 모델
-│   │   ├── node.go            #   Node (id, type, description, source, group_id, ...)
-│   │   ├── edge.go            #   Edge (source_id, target_id, relation, ...)
-│   │   ├── chunk.go           #   Chunk (source_uri, content, doc_id, ...)
-│   │   └── result.go          #   SearchResult, QueryResult, HopResult
+│   ├── cli/                   # cobra 커맨드 (16개 파일)
+│   │   ├── version.go         #   version
+│   │   ├── query.go           #   query (KG²RAG)
+│   │   ├── stats.go           #   stats
+│   │   ├── hop.go             #   hop (1/2-hop 순회)
+│   │   ├── get_node.go        #   get-node
+│   │   ├── extract.go         #   extract (LLM/NER/hybrid)
+│   │   ├── insert.go          #   insert (수동 삽입)
+│   │   ├── alembic.go         #   alembic (추출+삽입)
+│   │   ├── community.go       #   community (detect/list/show/report)
+│   │   ├── migrate.go         #   migrate (DuckDB→Neo4j)
+│   │   ├── stores.go          #   openStores (store 팩토리)
+│   │   ├── pipeline.go        #   NewIngestCmd + NewPipeline
+│   │   ├── slack.go           #   ingestSlack
+│   │   ├── linear.go          #   ingestLinear
+│   │   ├── notion.go          #   ingestNotion
+│   │   ├── kakao.go           #   ingestKakao
+│   │   └── rss.go             #   ingestRSS
 │   │
-│   ├── store/                 # 스토리지 계층 (Neo4j 주 + DuckDB fallback)
+│   ├── mcpserver/             # MCP 서버 (mark3labs/mcp-go)
+│   │   ├── server.go          #   RunMCP + NewMCPServer + withGroupID
+│   │   ├── cmd.go             #   NewMCPCmd (cobra)
+│   │   ├── read.go            #   search, get_node, hop, stats, get_context
+│   │   ├── write.go           #   create_node, create_edge, add_observation
+│   │   └── server_test.go     #   MCP 툴 등록 검증
+│   │
+│   ├── storeinit/             # store 초기화 (OpenStores, OpenGraphStoreOnly)
+│   │   └── stores.go          #   Neo4j 우선, DuckDB fallback
+│   │
+│   ├── store/                 # 스토리지 인터페이스 + 구현체
 │   │   ├── graph_store.go     #   GraphStore 인터페이스
 │   │   ├── vector_store.go    #   VectorStore 인터페이스
-│   │   ├── search_store.go    #   SearchStore 인터페이스 (검색 추상화)
-│   │   ├── neo4j_graph.go     #   Neo4j 구현 (Entity/RELATES_TO/Chunk/Community, group_id 네임스페이스, temporal)
-│   │   ├── neo4j_vector.go   #   Neo4j 구현 (HNSW vector index, 1024dim)
-│   │   ├── neo4j_search.go   #   Neo4j fulltext 검색 (Lucene BM25)
-│   │   ├── duckdb_graph.go    #   DuckDB 구현 (fallback)
-│   │   ├── duckdb_vector.go  #   DuckDB 구현 (fallback)
-│   │   └── duckdb_search.go  #   DuckDB LIKE 검색 + Go BM25 fallback
+│   │   ├── search_store.go    #   SearchStore 인터페이스
+│   │   ├── neo4j/             #   Neo4j 구현 (graph, search, vector)
+│   │   └── duckdb/            #   DuckDB 구현 (graph, search, vector)
 │   │
-│   ├── ingest/                # 소스 적재
+│   ├── ingest/                # 소스 적재 파이프라인
 │   │   ├── pipeline.go        #   IngestPipeline (Chunk→KG+VDB 병렬 쓰기)
 │   │   ├── extractor_adapter.go #  extract.Extractor → ingest.Extractor 어댑터
+│   │   ├── hybrid_adapter.go  #   HybridExtractor 어댑터
+│   │   ├── entity_resolver.go #   Slack 엔티티 정규화 (UUID 수렴)
+│   │   ├── raw_store.go       #   raw 데이터 캐싱 (fetch-only/from-raw)
 │   │   ├── template.go        #   YAML 템플릿 시스템
-│   │   ├── slack_ingest.go    #   Slack 메타데이터 직삽입
-│   │   ├── linear_ingest.go   #   Linear 이슈/코멘트 적재
-│   │   ├── notion_ingest.go   #   Notion 페이지 메타데이터 적재
-│   │   ├── rss_ingest.go      #   RSS 피드 적재
-│   │   ├── kakao_ingest.go    #   Kakao 적재
-│   │   ├── *_client.go        #   API 클라이언트
-│   │   └── *_mapper.go        #   SourceDoc→Node/Edge 매핑
+│   │   ├── slack/             #   Slack (client, ingest, mapper, resolver, raw_data)
+│   │   ├── linear/            #   Linear (client, ingest, mapper)
+│   │   ├── notion/            #   Notion (client, ingest, mapper)
+│   │   ├── rss/               #   RSS (client, ingest, mapper)
+│   │   └── kakao/             #   Kakao (client, ingest, mapper, pbkdf2)
+│   │
+│   ├── chunk/                 # 청킹
+│   │   ├── source_chunker.go  #   SourceChunker 인터페이스 + 공통 헬퍼
+│   │   ├── slack_chunker.go   #   Slack (parent window)
+│   │   ├── kakao_chunker.go   #   Kakao (parent window, epoch TS)
+│   │   ├── linear_chunker.go  #   Linear (issue 단위)
+│   │   ├── notion_chunker.go  #   Notion (markdown-aware)
+│   │   ├── rss_chunker.go     #   RSS (item 단위)
+│   │   ├── chunker.go         #   Chunker 기본 구조
+│   │   └── chunker_md.go      #   SplitMarkdown (마크다운 분할)
 │   │
 │   ├── extract/               # 추출 (LLM + NER)
 │   │   ├── extractor.go       #   Extractor 인터페이스 + Entity/Relation 타입
@@ -326,13 +349,17 @@ hyuncello_kg/
 │   │   ├── rrf.go             #   RRF 병합 (k=60)
 │   │   └── util.go            #   키워드 추출 등 유틸
 │   │
-│   └── chunk/                 # 청킹
-│       ├── source_chunker.go  #   SourceChunker 인터페이스 + 소스별 구현
-│       ├── chunker.go         #   Chunker 기본 구조
-│       └── chunker_md.go      #   SplitMarkdown (마크다운 분할)
+│   ├── model/                 # 도메인 모델
+│   │   ├── node.go            #   Node (id, type, description, source, group_id, ...)
+│   │   ├── edge.go            #   Edge (source_id, target_id, relation, ...)
+│   │   ├── chunk.go           #   Chunk (source_uri, content, doc_id, ...)
+│   │   └── result.go          #   SearchResult, QueryResult, HopResult
+│   │
+│   └── textutil/              # 문자열 유틸
+│       └── truncate.go       #   Truncate (UTF-8 rune boundary)
 │
 ├── config/                    # Go 설정 로더
-│   ├── config.go             #   YAML + 환경변수 기반 설정
+│   ├── config.go             #   YAML + 환경변수 기반 설정 + ReadEnvKeyValue
 │   ├── models.yaml           #   LLM/임베딩 모델 설정
 │   ├── pipelines/            #   파이프라인별 설정 (graph/ingest/query)
 │   └── sources/              #   소스별 설정 (slack/linear/notion)
@@ -378,11 +405,34 @@ hyuncello_kg/
 │   └── config.yaml           #   런타임 설정 오버라이드
 │
 ├── docs/                     # 문서
+├── tests/                    # 통합 테스트 (ingest, integration, query, store)
 ├── plugin.yaml               #   Hermes 플러그인 설정
 ├── config.yaml               #   중앙 설정 (neo4j 섹션 포함)
 ├── go.mod                    #   github.com/hyuncello/kg (Go 1.26.4)
 └── .env.example              #   환경변수 템플릿
 ```
+
+### 패키지 의존성 방향
+
+```
+cmd/hyuncello-kg (main)
+    ↓
+internal/cli ←────────── internal/mcpserver
+    ↓                        ↓
+internal/storeinit ←─────────┘
+    ↓
+internal/store (interfaces)
+    ↓
+internal/store/duckdb, internal/store/neo4j (implementations)
+
+internal/ingest ←── internal/chunk ←── internal/extract
+    ↓
+internal/model, internal/query
+```
+
+- **import cycle 없음**: `storeinit`이 `store` + `duckdb` + `neo4j`를 import (factory 패턴)
+- **소스별 서브패키지**: 새 소스 추가 = `ingest/<source>/` + `chunk/<source>_chunker.go` + `cli/<source>.go`
+- **한 패키지 = 한 책임**: `textutil` (문자열), `storeinit` (store 생성), `config` (설정)
 
 ---
 

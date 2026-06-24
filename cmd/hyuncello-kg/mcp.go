@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/model"
 	"github.com/hyuncello/kg/internal/query"
@@ -54,9 +55,13 @@ func newMCPServer(gs store.GraphStore, vs store.VectorStore, cfg *config.Config)
 	s := server.NewMCPServer("hyuncello-kg", "1.0.0", server.WithToolCapabilities(true))
 
 	registerSearchTool(s, gs, vs, cfg)
+	registerGetContextTool(s, gs, vs, cfg) // 신규: 검색 + 1-hop 확장 컨텍스트
 	registerGetNodeTool(s, gs)
 	registerHopTool(s, gs)
 	registerStatsTool(s, gs)
+	registerCreateNodeTool(s, gs)     // 신규: 엔티티 생성
+	registerCreateEdgeTool(s, gs)     // 신규: 관계 생성
+	registerAddObservationTool(s, gs) // 신규: 관찰 추가
 
 	return s
 }
@@ -64,7 +69,7 @@ func newMCPServer(gs store.GraphStore, vs store.VectorStore, cfg *config.Config)
 // registerSearchTool registers the `search` tool: KG²RAG search.
 func registerSearchTool(s *server.MCPServer, gs store.GraphStore, vs store.VectorStore, cfg *config.Config) {
 	s.AddTool(mcp.NewTool("search",
-		mcp.WithDescription("KG²RAG search over the knowledge graph (graph + vector + keyword, merged via RRF)"),
+		mcp.WithDescription("Search the shared knowledge graph for relevant context. Call this at the START of every conversation to find knowledge related to the user's query. Combines graph traversal, vector similarity, and keyword matching (BM25) via RRF fusion. Returns ranked results with source attribution."),
 		mcp.WithString("query", mcp.Required(), mcp.Description("Search query text")),
 		mcp.WithNumber("top_k", mcp.Description("Maximum number of results to return"), mcp.DefaultNumber(10)),
 		mcp.WithString("mode", mcp.Description("Search mode: all|graph|vector|keyword|community"), mcp.DefaultString("all")),
@@ -245,4 +250,242 @@ func formatStats(stats *model.GraphStats) string {
 		}
 	}
 	return b.String()
+}
+
+// hopInfo holds 1-hop traversal results for a single node, used by get_context.
+type hopInfo struct {
+	nodeID string
+	hops   []model.HopResult
+	err    error
+}
+
+// registerGetContextTool registers the `get_context` tool: 검색 + 1-hop 그래프 확장을
+// 한 번에 수행하여 대화에 주입할 준비가 된 단일 텍스트 블록을 반환.
+// Zep의 get_user_context() 패턴을 참고.
+func registerGetContextTool(s *server.MCPServer, gs store.GraphStore, vs store.VectorStore, cfg *config.Config) {
+	s.AddTool(mcp.NewTool("get_context",
+		mcp.WithDescription("Get pre-assembled context for a conversation. Searches the knowledge graph (graph + vector + keyword), then enriches top results with 1-hop graph traversal. Returns a single text block ready to inject into the conversation context. Call this at the START of a conversation or when the user asks about something you need background knowledge for."),
+		mcp.WithString("query", mcp.Required(), mcp.Description("Search query text")),
+		mcp.WithNumber("top_k", mcp.Description("Maximum number of search results to return"), mcp.DefaultNumber(5)),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		q := req.GetString("query", "")
+		if q == "" {
+			return mcp.NewToolResultError("query is required"), nil
+		}
+		topK := req.GetInt("top_k", 5)
+
+		// 1. 3-way 검색 (graph + vector + keyword, RRF merge)
+		pipeline := query.NewQueryPipeline(gs, vs, query.ModeAll)
+		pipeline.SetGraphDepth(1)
+		result, err := pipeline.Search(q, topK)
+		if err != nil {
+			return mcp.NewToolResultErrorFromErr("get_context search failed", err), nil
+		}
+
+		// 2. 상위 3개 노드에 대해 1-hop 엣지 조회
+		// 검색 결과의 DocID가 노드 ID와 일치하는 경우에만 확장
+		var hops []hopInfo
+		expandLimit := 3
+		if expandLimit > len(result.SearchResults) {
+			expandLimit = len(result.SearchResults)
+		}
+		for i := 0; i < expandLimit; i++ {
+			sr := result.SearchResults[i]
+			// DocID가 노드 ID로 사용 가능한 경우에만 1-hop 확장
+			if sr.DocID == "" {
+				continue
+			}
+			// DocID가 실제 노드인지 확인 (GetNode 시도)
+			if _, err := gs.GetNode(sr.DocID); err != nil {
+				continue
+			}
+			hopResults, err := gs.Search1Hop(sr.DocID, "", 5)
+			hops = append(hops, hopInfo{nodeID: sr.DocID, hops: hopResults, err: err})
+		}
+
+		// 3. 결과를 하나의 텍스트 블록으로 조립
+		return mcp.NewToolResultText(formatGetContext(q, result, hops)), nil
+	})
+}
+
+// formatGetContext renders the assembled context block.
+func formatGetContext(q string, r *model.QueryResult, hops []hopInfo) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Knowledge Graph Context\n\n")
+	fmt.Fprintf(&b, "Query: %s\n\n", q)
+
+	// 검색 결과 섹션
+	fmt.Fprintf(&b, "### Search Results\n")
+	for i, sr := range r.SearchResults {
+		fmt.Fprintf(&b, "%d. [%s] %.4f %s\n", i+1, sr.Source, sr.Score, truncate(sr.Content, 200))
+	}
+	if r.GraphErr != "" {
+		fmt.Fprintf(&b, "graph error: %s\n", r.GraphErr)
+	}
+	if r.VectorErr != "" {
+		fmt.Fprintf(&b, "vector error: %s\n", r.VectorErr)
+	}
+	if r.KeywordErr != "" {
+		fmt.Fprintf(&b, "keyword error: %s\n", r.KeywordErr)
+	}
+
+	// 1-hop 관계 섹션
+	fmt.Fprintf(&b, "\n### Related Entities (1-hop)\n")
+	hasHops := false
+	for _, h := range hops {
+		if h.err != nil || len(h.hops) == 0 {
+			continue
+		}
+		hasHops = true
+		for _, hop := range h.hops {
+			// 형식: [source] —[relation]→ [target] description
+			fmt.Fprintf(&b, "[%s] —[%s]→ [%s] %s\n",
+				hop.EdgeSourceID, hop.Relation, hop.EdgeTargetID, truncate(hop.Description, 100))
+		}
+	}
+	if !hasHops {
+		fmt.Fprintf(&b, "(no 1-hop relations found)\n")
+	}
+
+	return b.String()
+}
+
+// registerCreateNodeTool registers the `create_node` tool: 새 엔티티 노드 생성.
+func registerCreateNodeTool(s *server.MCPServer, gs store.GraphStore) {
+	s.AddTool(mcp.NewTool("create_node",
+		mcp.WithDescription("Create a new entity node in the knowledge graph. Use when you discover a new entity during conversation that should be persisted for future reference."),
+		mcp.WithString("name", mcp.Required(), mcp.Description("Entity name / description")),
+		mcp.WithString("type", mcp.Description("Entity type (e.g. person, concept, artifact, project)"), mcp.DefaultString("concept")),
+		mcp.WithString("source", mcp.Description("Source of the node (e.g. mcp, hermes, user)"), mcp.DefaultString("mcp")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		name := req.GetString("name", "")
+		if name == "" {
+			return mcp.NewToolResultError("name is required"), nil
+		}
+		entityType := req.GetString("type", "concept")
+		source := req.GetString("source", "mcp")
+
+		node := &model.Node{
+			NodeID:      uuid.New().String(),
+			Description: name,
+			EntityType:  entityType,
+			Source:      source,
+			Confidence:  1.0,
+		}
+		created, err := gs.UpsertNode(node)
+		if err != nil {
+			return mcp.NewToolResultErrorFromErr("create_node failed", err), nil
+		}
+
+		var b strings.Builder
+		fmt.Fprintf(&b, "Created node:\n")
+		fmt.Fprintf(&b, "  ID:          %s\n", node.NodeID)
+		fmt.Fprintf(&b, "  Description: %s\n", node.Description)
+		fmt.Fprintf(&b, "  Type:        %s\n", node.EntityType)
+		fmt.Fprintf(&b, "  Source:      %s\n", node.Source)
+		fmt.Fprintf(&b, "  Created:     %v\n", created)
+		return mcp.NewToolResultText(b.String()), nil
+	})
+}
+
+// registerCreateEdgeTool registers the `create_edge` tool: 두 노드 간 관계 생성.
+func registerCreateEdgeTool(s *server.MCPServer, gs store.GraphStore) {
+	s.AddTool(mcp.NewTool("create_edge",
+		mcp.WithDescription("Create a relationship (edge) between two existing nodes in the knowledge graph. Use when you discover a relationship between entities during conversation."),
+		mcp.WithString("source_name", mcp.Required(), mcp.Description("Source node name (description)")),
+		mcp.WithString("target_name", mcp.Required(), mcp.Description("Target node name (description)")),
+		mcp.WithString("relation", mcp.Required(), mcp.Description("Relationship type (e.g. uses, developed_by, related_to)")),
+		mcp.WithString("description", mcp.Description("Optional edge description / context")),
+		mcp.WithString("source", mcp.Description("Source of the edge (e.g. mcp, hermes, user)"), mcp.DefaultString("mcp")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		sourceName := req.GetString("source_name", "")
+		targetName := req.GetString("target_name", "")
+		relation := req.GetString("relation", "")
+		description := req.GetString("description", "")
+		source := req.GetString("source", "mcp")
+
+		if sourceName == "" || targetName == "" || relation == "" {
+			return mcp.NewToolResultError("source_name, target_name, and relation are required"), nil
+		}
+
+		// 1. source 노드 조회
+		sourceNode, err := gs.GetNodeByDescription(sourceName)
+		if err != nil {
+			return mcp.NewToolResultErrorf("source node not found: %q (%v)", sourceName, err), nil
+		}
+		// 2. target 노드 조회
+		targetNode, err := gs.GetNodeByDescription(targetName)
+		if err != nil {
+			return mcp.NewToolResultErrorf("target node not found: %q (%v)", targetName, err), nil
+		}
+
+		// 3. 엣지 생성
+		edge := &model.Edge{
+			SourceID:    sourceNode.NodeID,
+			TargetID:    targetNode.NodeID,
+			Relation:    relation,
+			Description: description,
+			Source:      source,
+			Confidence:  1.0,
+		}
+		created, err := gs.UpsertEdge(edge)
+		if err != nil {
+			return mcp.NewToolResultErrorFromErr("create_edge failed", err), nil
+		}
+
+		var b strings.Builder
+		fmt.Fprintf(&b, "Created edge:\n")
+		fmt.Fprintf(&b, "  Source:    %s (%s)\n", sourceNode.Description, sourceNode.NodeID)
+		fmt.Fprintf(&b, "  Relation:  %s\n", edge.Relation)
+		fmt.Fprintf(&b, "  Target:    %s (%s)\n", targetNode.Description, targetNode.NodeID)
+		if edge.Description != "" {
+			fmt.Fprintf(&b, "  Desc:      %s\n", edge.Description)
+		}
+		fmt.Fprintf(&b, "  Source:    %s\n", edge.Source)
+		fmt.Fprintf(&b, "  Created:   %v\n", created)
+		return mcp.NewToolResultText(b.String()), nil
+	})
+}
+
+// registerAddObservationTool registers the `add_observation` tool: 기존 노드에 관찰 추가.
+func registerAddObservationTool(s *server.MCPServer, gs store.GraphStore) {
+	s.AddTool(mcp.NewTool("add_observation",
+		mcp.WithDescription("Add an observation (alias or additional context) to an existing node. Use when you want to enrich an entity with new information discovered during conversation."),
+		mcp.WithString("node_name", mcp.Required(), mcp.Description("Node name (description) to enrich")),
+		mcp.WithString("observation", mcp.Required(), mcp.Description("Observation text to append")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		nodeName := req.GetString("node_name", "")
+		observation := req.GetString("observation", "")
+		if nodeName == "" || observation == "" {
+			return mcp.NewToolResultError("node_name and observation are required"), nil
+		}
+
+		// 1. 노드 조회
+		node, err := gs.GetNodeByDescription(nodeName)
+		if err != nil {
+			return mcp.NewToolResultErrorf("node not found: %q (%v)", nodeName, err), nil
+		}
+
+		// 2. Description에 observation을 append (또는 aliases에 추가)
+		// Description이 비어있으면 observation으로 설정, 아니면 개행으로 append
+		if node.Description == "" {
+			node.Description = observation
+		} else {
+			node.Description = node.Description + "\n" + observation
+		}
+
+		// 3. 업데이트
+		_, err = gs.UpsertNode(node)
+		if err != nil {
+			return mcp.NewToolResultErrorFromErr("add_observation failed", err), nil
+		}
+
+		var b strings.Builder
+		fmt.Fprintf(&b, "Updated node:\n")
+		fmt.Fprintf(&b, "  ID:          %s\n", node.NodeID)
+		fmt.Fprintf(&b, "  Description: %s\n", node.Description)
+		fmt.Fprintf(&b, "  Type:        %s\n", node.EntityType)
+		fmt.Fprintf(&b, "  Source:      %s\n", node.Source)
+		return mcp.NewToolResultText(b.String()), nil
+	})
 }

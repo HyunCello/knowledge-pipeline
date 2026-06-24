@@ -102,24 +102,8 @@ query:
   max_context_tokens: 4000
 
 ner:
-  pipeline: "gliner→kiwi→mecab"
-  gliner:
-    url: "http://localhost:9999"
-    labels:
-      - person
-      - organization
-      - tech
-      - concept
-    threshold: 0.5
-  kiwi:
-    url: "http://localhost:9998"
-  mecab:
-    binary: "mecab"
-    min_len: 2
-  # Confidence auto-gate:
-  #   ≥0.8  → auto-accept
-  #   0.5-0.8 → candidate (needs confirmation)
-  #   <0.5  → discard
+  gliner_url: "http://localhost:9999"
+  kiwi_url: "http://localhost:9998"
 
 # Neo4j (optional — when uri is set, the CLI uses Neo4j instead of DuckDB).
 # Password is read from NEO4J_PASSWORD env var or .env file.

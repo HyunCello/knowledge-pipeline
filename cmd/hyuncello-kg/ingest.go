@@ -29,11 +29,14 @@ func newPipeline(dbPath string, chunker chunk.SourceChunker) (*ingest.IngestPipe
 		return nil, nil, err
 	}
 
-	// Build LLM extractor for single-pass entity+relation extraction (LightRAG-style)
+	// Build hybrid extractor (NER+LLM) for single-pass entity+relation extraction
+	// NER (GLiNER+Kiwi, local) → LLM (1 call) with NER hints
 	var ner ingest.Extractor
 	if cfg.LLM.APIBase != "" {
+		pe := extract.NewPipelineExtractor(cfg.NER.GlinerURL, cfg.NER.KiwiURL)
 		llm := extract.NewLLMExtractor(cfg.LLM.APIBase, cfg.LLM.Model, cfg.LLM.APIKey)
-		ner = ingest.NewLLMEntityRelationAdapter(llm)
+		hybrid := extract.NewHybridExtractor(pe, llm)
+		ner = ingest.NewHybridEntityRelationAdapter(hybrid)
 	}
 
 	pipeline := ingest.NewIngestPipeline(

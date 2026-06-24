@@ -279,7 +279,7 @@ Results are printed as JSON to stdout when --json is set.`,
 	// --- extract ---
 	extractCmd := &cobra.Command{
 		Use:   "extract [text]",
-		Short: "Extract entities from text (LLM or NER pipeline)",
+		Short: "Extract entities from text (LLM, NER pipeline, or hybrid)",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := args[0]
@@ -290,11 +290,27 @@ Results are printed as JSON to stdout when --json is set.`,
 
 			var result *extract.ExtractResult
 
-			if flagExtractMode == "ner" {
-				// NER pipeline (GLiNER + Kiwi, 2-tier)
+			switch flagExtractMode {
+			case "ner":
+				// NER pipeline only (GLiNER + Kiwi, 2-tier, local)
 				pe := extract.NewPipelineExtractor(cfg.NER.GlinerURL, cfg.NER.KiwiURL)
 				result, err = pe.Extract(text)
-			} else {
+
+			case "hybrid":
+				// NER + LLM hybrid (NER hints → LLM 1 call)
+				pe := extract.NewPipelineExtractor(cfg.NER.GlinerURL, cfg.NER.KiwiURL)
+				llm := extract.NewLLMExtractor(cfg.LLM.APIBase, cfg.LLM.Model, cfg.LLM.APIKey)
+				if flagGleaning > 0 {
+					n := flagGleaning
+					if n > 3 {
+						n = 3
+					}
+					llm.SetMaxGleaning(n)
+				}
+				hybrid := extract.NewHybridExtractor(pe, llm)
+				result, err = hybrid.ExtractEntitiesAndRelations(text)
+
+			default:
 				// LLM extraction (default)
 				ext := extract.NewLLMExtractor(cfg.LLM.APIBase, cfg.LLM.Model, cfg.LLM.APIKey)
 				if flagGleaning > 0 {
@@ -326,7 +342,7 @@ Results are printed as JSON to stdout when --json is set.`,
 	}
 	extractCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
 	extractCmd.Flags().IntVar(&flagGleaning, "gleaning", 0, "Max gleaning iterations (0=disabled, max 3)")
-	extractCmd.Flags().StringVar(&flagExtractMode, "mode", "llm", "Extraction mode: llm (default) | ner (GLiNER+Kiwi pipeline)")
+	extractCmd.Flags().StringVar(&flagExtractMode, "mode", "llm", "Extraction mode: llm (default) | ner (GLiNER+Kiwi) | hybrid (NER+LLM)")
 
 	// --- insert ---
 	var (
@@ -439,13 +455,13 @@ Examples:
 	insertCmd.Flags().StringVar(&flagInsRelType, "rel-type", "", "Relation type (for edge)")
 	insertCmd.Flags().Float64Var(&flagInsConfidence, "confidence", 0.5, "Confidence score (0.0-1.0)")
 
-	// --- alembic (LightRAG single-pass) ---
+	// --- alembic (NER+LLM hybrid) ---
 	alembicCmd := &cobra.Command{
 		Use:   "alembic [user-text]",
 		Short: "Extract entities+relations from conversation and insert into KG",
-		Long: `LightRAG-style single-pass: LLM extracts entities AND relations
-from the input text in one call, then upserts them into DuckDB.
-No NER servers (GLiNER/Kiwi/MeCab) required.`,
+		Long: `NER+LLM hybrid: NER (GLiNER+Kiwi, local) extracts entity hints,
+then LLM (1 call) extracts entities AND relations using NER hints.
+Upserts results into Neo4j (or DuckDB fallback).`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := args[0]
@@ -458,14 +474,16 @@ No NER servers (GLiNER/Kiwi/MeCab) required.`,
 				dbPath = flagDBPath
 			}
 
-			// Step 1: LightRAG extraction (LLM single-pass)
+			// Step 1: NER+LLM hybrid extraction
 			if cfg.LLM.APIBase == "" {
 				return fmt.Errorf("LLM API base not configured")
 			}
+			pe := extract.NewPipelineExtractor(cfg.NER.GlinerURL, cfg.NER.KiwiURL)
 			llm := extract.NewLLMExtractor(cfg.LLM.APIBase, cfg.LLM.Model, cfg.LLM.APIKey)
-			extResult, err := llm.ExtractEntitiesAndRelations(text)
+			hybrid := extract.NewHybridExtractor(pe, llm)
+			extResult, err := hybrid.ExtractEntitiesAndRelations(text)
 			if err != nil {
-				return fmt.Errorf("llm extract: %w", err)
+				return fmt.Errorf("hybrid extract: %w", err)
 			}
 
 			if len(extResult.Entities) == 0 {
@@ -547,7 +565,7 @@ No NER servers (GLiNER/Kiwi/MeCab) required.`,
 				})
 			}
 
-			fmt.Printf("alembic: extracted %d → inserted %d, updated %d, edges %d (method=lightrag)\n",
+			fmt.Printf("alembic: extracted %d → inserted %d, updated %d, edges %d (method=hybrid)\n",
 				len(extResult.Entities), inserted, updated, edgesUpserted)
 			for i, e := range extResult.Entities {
 				fmt.Printf("%d. [%s] %s — %s\n", i+1, e.Type, e.Name, e.Description)

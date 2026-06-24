@@ -45,19 +45,21 @@ Hermes의 `provider.py`가 하는 prefetch + sync_turn을 다른 에이전트의
 
 ```
 integrations/
-├── shared/              # 공통 스크립트 (Claude Code / Codex 공유)
-│   ├── mcp-client.sh    # MCP HTTP 클라이언트 (curl 기반)
-│   ├── prefetch.sh      # UserPromptSubmit hook → get_context 호출
-│   └── sync-turn.sh     # Stop hook → create_node 호출
-├── opencode/            # OpenCode (TypeScript 플러그인)
+├── install.sh              # 자동 설치 스크립트
+├── uninstall.sh            # 자동 제거 스크립트
+├── shared/                 # 공통 스크립트 (Claude Code / Codex 공유)
+│   ├── mcp-client.sh       #   MCP HTTP 클라이언트 (curl 기반)
+│   ├── prefetch.sh         #   UserPromptSubmit hook → get_context 호출
+│   └── sync-turn.sh        #   Stop hook → create_node 호출
+├── opencode/               # OpenCode (TypeScript 플러그인)
 │   ├── src/index.ts
 │   ├── package.json
 │   ├── tsconfig.json
 │   └── README.md
-├── claude-code/         # Claude Code (command hooks)
+├── claude-code/            # Claude Code (command hooks)
 │   ├── settings.example.json
 │   └── README.md
-├── codex/               # Codex CLI (command hooks, OMX 병합)
+├── codex/                  # Codex CLI (command hooks, OMX 병합)
 │   ├── hooks.example.json
 │   └── README.md
 └── README.md
@@ -75,8 +77,22 @@ integrations/
 
 ### 설치
 
-각 에이전트별 설치 가이드:
+```bash
+# 전체 설치 (3개 에이전트 전부)
+cd integrations && ./install.sh all
 
+# 개별 설치
+./install.sh claude-code
+./install.sh codex
+./install.sh opencode
+
+# 제거 (hyuncello-kg 훅만 선택 제거, OMX 등 기존 훅 보존)
+./uninstall.sh all
+```
+
+install.sh 동작: MCP 헬스체크 → 기존 설정 백업 → JSON 병합(idempotent) → 검증
+
+각 에이전트별 상세 가이드:
 - **OpenCode**: [integrations/opencode/README.md](../integrations/opencode/README.md)
 - **Claude Code**: [integrations/claude-code/README.md](../integrations/claude-code/README.md)
 - **Codex**: [integrations/codex/README.md](../integrations/codex/README.md)
@@ -115,4 +131,5 @@ integrations/
 2. 해당 에이전트의 확장 메커니즘 조사 (hooks, plugins, middleware)
 3. `shared/mcp-client.sh` 또는 직접 MCP HTTP 호출로 prefetch/sync_turn 구현
 4. `README.md` + 설정 예제 파일 작성
-5. 이 문서의 표에 추가
+5. `install.sh` / `uninstall.sh`에 설치/제거 로직 추가
+6. 이 문서의 표에 추가

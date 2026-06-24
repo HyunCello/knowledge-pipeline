@@ -145,8 +145,16 @@ hyuncello-kg ingest --source linear --team SW2
 hyuncello-kg ingest --source notion
 hyuncello-kg ingest --source rss
 
-# LLM 추출 (엔티티만)
+# Raw 데이터 캐싱 (API 호출 없이 raw만 저장)
+hyuncello-kg ingest --source slack --fetch-only
+# Raw에서 추출만 재실행 (API 호출 0회)
+hyuncello-kg ingest --source slack --from-raw latest
+
+# LLM 추출 (엔티티+관계, 기본)
 hyuncello-kg extract "에이로봇은 로봇 플랫폼이다" --json --gleaning 1
+
+# NER 파이프라인 추출 (GLiNER+Kiwi, 로컬)
+hyuncello-kg extract "에이로봇은 로봇 플랫폼이다" --json --mode ner
 
 # LLM 추출 → KG upsert (엔티티+관계, LightRAG 단일 패스)
 hyuncello-kg alembic "에이로봇은 로봇 플랫폼이다" --json
@@ -189,9 +197,11 @@ hyuncello-kg version
 
 ---
 
-## LLM 추출 (LightRAG 단일 패스)
+## 추출 (LLM + NER)
 
-이전 3-Tier NER(GLiNER→Kiwi→MeCab) 파이프라인은 제거되었다. 현재는 LLM 기반 단일 패스 추출을 사용한다.
+두 가지 추출 모드를 지원한다. 기본은 LLM 단일 패스, `--mode ner`로 NER 파이프라인 사용.
+
+### LLM 추출 (기본)
 
 - **엔진**: GLM-5.2-Instant (OpenAI 호환 `/v1/chat/completions`)
 - **방식**: chunk당 LLM 1회 호출로 엔티티+관계 동시 추출 (LightRAG 스타일)
@@ -200,11 +210,28 @@ hyuncello-kg version
 - **엔티티 타입**: person, organization, location, event, concept, method, content, artifact, other
 - **다국어**: 입력 텍스트와 동일한 언어로 description 작성
 
-**삭제된 파일** (legacy NER):
-- `internal/extract/gliner.go`, `kiwi.go`, `mecab.go`, `pipeline.go`, `relation_extract.go`, `dual.go`
-- 관련 테스트 6개 (gliner/kiwi/mecab/pipeline/dual/phase4)
+### NER 파이프라인 (`--mode ner`)
 
-**`ner/` 디렉토리**: 코드에는 남아있지만 더 이상 사용하지 않는다 (legacy).
+2-tier NER 파이프라인. LLM 호출 없이 로컬 NER 서버로 엔티티 후보 추출.
+
+- **Tier 1: GLiNER** (HTTP :9999) — zero-shot, labels=person/org/tech/concept, threshold=0.5
+- **Tier 2: Kiwi** (HTTP :9998) — 한국어 형태소 분석, NNP/NNG/SL 필터
+- **MeCab**: 노이즈 원인으로 폐기 ("에", "플랫" 등 단편 추출)
+- **후처리**: `PostProcess()` — 한국어 조사 제거 (`stripJosa`), 1글자 엔티티 필터
+- **병합**: GLiNER 우선, Kiwi는 GLiNER가 잡지 못한 엔티티 보완
+
+```bash
+# LLM 추출 (기본)
+hyuncello-kg extract "에이로봇은 로봇 플랫폼이다" --json
+
+# NER 파이프라인 추출
+hyuncello-kg extract "에이로봇은 로봇 플랫폼이다" --json --mode ner
+```
+
+**NER vs LLM 비교** (5샘플): NER+LLM이 평균 +2.2 엔티티, +2.0 관계 더 잡음. 시간 +1.7s.
+상세: [docs/ner-llm-comparison.md](docs/ner-llm-comparison.md)
+
+**`ner/` 디렉토리**: GLiNER + Kiwi Python 서버 (활성). MeCab 서버는 폐기.
 
 ---
 
@@ -279,10 +306,13 @@ hyuncello_kg/
 │   │   ├── *_client.go        #   API 클라이언트
 │   │   └── *_mapper.go        #   SourceDoc→Node/Edge 매핑
 │   │
-│   ├── extract/               # LLM 추출
+│   ├── extract/               # 추출 (LLM + NER)
 │   │   ├── extractor.go       #   Extractor 인터페이스 + Entity/Relation 타입
 │   │   ├── llm_extract.go     #   LLMExtractor (LightRAG 단일 패스 + gleaning)
-│   │   └── lazy_start.go      #   (legacy) NER 서버 lazy 시작 — 현재 미사용
+│   │   ├── gliner.go          #   GLiNER HTTP 클라이언트 (tier 1, zero-shot)
+│   │   ├── kiwi.go            #   Kiwi HTTP 클라이언트 (tier 2, 한국어 형태소)
+│   │   ├── pipeline.go        #   PipelineExtractor (2-tier merge + PostProcess)
+│   │   └── lazy_start.go      #   NER 서버 lazy 시작 (launchd)
 │   │
 │   ├── query/                 # 검색
 │   │   ├── pipeline.go        #   QueryPipeline (4-way 병렬: graph+keyword+vector+community)
@@ -303,7 +333,6 @@ hyuncello_kg/
 │
 ├── config/                    # Go 설정 로더
 │   ├── config.go             #   YAML + 환경변수 기반 설정
-│   ├── keywords.yaml         #   (legacy) Kiwi 사용자사전
 │   ├── models.yaml           #   LLM/임베딩 모델 설정
 │   ├── pipelines/            #   파이프라인별 설정 (graph/ingest/query)
 │   └── sources/              #   소스별 설정 (slack/linear/notion)
@@ -319,6 +348,8 @@ hyuncello_kg/
 │   └── provider.py           #   Go 바이너리 subprocess 래핑
 │
 ├── integrations/             # 외부 에이전트 라이프사이클 훅 (Layer 3)
+│   ├── install.sh            #   자동 설치 (MCP 체크 → 백업 → JSON 병합 → 검증)
+│   ├── uninstall.sh          #   자동 제거 (hyuncello-kg 훅만 선택 제거, OMX 보존)
 │   ├── shared/               #   공통 스크립트 (Claude Code/Codex)
 │   │   ├── mcp-client.sh     #     MCP HTTP 클라이언트 (curl)
 │   │   ├── prefetch.sh       #     UserPromptSubmit → get_context
@@ -331,17 +362,19 @@ hyuncello_kg/
 │   │   └── hooks.example.json
 │   └── README.md             #   전체 통합 가이드
 │
-├── ner/                      # (legacy) NER 서버 (Python 3.11+) — 더 이상 사용 안 함
+├── ner/                      # NER 서버 (Python 3.11+) — GLiNER + Kiwi 활성
 │   ├── src/hyuncello_ner/
-│   │   ├── gliner/           #   GLiNER 서버
-│   │   ├── kiwi.py           #   Kiwi 서버
-│   │   ├── mecab.py          #   MeCab 서버
+│   │   ├── gliner/           #   GLiNER 서버 (zero-shot NER)
+│   │   ├── kiwi.py           #   Kiwi 서버 (한국어 형태소)
 │   │   ├── models.py         #   Token/Entity 데이터클래스
 │   │   └── idle_watcher.py   #   유휴 자동 종료
 │   └── pyproject.toml        #   hyuncello-ner 패키지
 │
 ├── workspace/                # 런타임 데이터 (gitignore)
+│   ├── neo4j-data/           #   Neo4j DB (bind mount)
 │   ├── duckdb_kg.duckdb     #   DuckDB 데이터베이스 (fallback)
+│   ├── raw/                  #   raw 데이터 캐시 (fetch-only)
+│   │   └── slack/            #     slack/<timestamp>.json
 │   └── config.yaml           #   런타임 설정 오버라이드
 │
 ├── docs/                     # 문서
@@ -491,7 +524,6 @@ hyuncello_kg/
 | `HYKG_CONFIG_PATH` | 설정 파일 경로 오버라이드 |
 | `HYKG_TEMPLATES_DIR` | YAML 템플릿 디렉토리 경로 |
 
-> **제거됨**: `NER_IDLE_TIMEOUT` (NER 서버 제거로 더 이상 사용 안 함)
 > **변경됨**: `GLM_API_KEY` → `HYKG_LLM_API_KEY` (또는 `AROBOT_API_KEY`)
 
 ---
@@ -569,16 +601,21 @@ P0~P7(관계 추출, multi-hop, community detection, reranker, 토큰 예산, gl
 - ✅ Temporal 기능 (T29) — valid_at/invalid_at 추적. `UpsertEdge`에서 기존 엣지 `valid_to` 무효화 후 새 엣지 MERGE, 검색에 temporal 필터, MCP `search`/`hop`에 `include_historical` 파라미터. Graphiti bi-temporal 패턴 차용
 - ✅ Context Templates (T30) — `get_context` 도구에 `format` 파라미터 추가 (default/compact/json/detailed). Zep Context Templates 패턴 차용
 - ✅ 외부 에이전트 라이프사이클 훅 (Layer 3) — `integrations/` 디렉토리. OpenCode (TypeScript 플러그인), Claude Code (command hooks), Codex (command hooks, OMX 병합). Hermes prefetch/sync_turn 패턴을 각 에이전트의 공식 확장 메커니즘에 삽입. `group_id`로 에이전트별 그래프 분리
+- ✅ NER 파이프라인 복구 — 2-tier (GLiNER→Kiwi), MeCab 폐기, `PostProcess()` 조사 제거, `--mode ner` CLI
+- ✅ Raw 데이터 캐싱 — `--fetch-only` (raw 저장만) / `--from-raw` (raw에서 추출만). Slack 구현 완료
+- ✅ install.sh / uninstall.sh — 3 에이전트 자동 설치/제거 (MCP 체크, 백업, JSON 병합, idempotent)
 
-**새 TODO**:
+**TODO**:
+- NER+LLM 통합 추출 — NER 결과를 LLM 프롬프트에 힌트로 제공 (LLM 호출 1회 유지 + 정확도 향상)
+- Raw 캐싱 Linear/Notion/RSS 확장 — Slack은 완료, 나머지 소스에 FetchOnly/IngestFromRaw 추가
+- 전체 재수집 — Neo4j 초기화 후 NER+LLM으로 3개 병렬(Slack/Linear/Notion)
 - Neo4j native fulltext 검증 (한국어 CJK analyzer 적용 검토)
 - 하이브리드 단일 Cypher UNION (Go RRF → Cypher UNION으로 대체, ~500줄 → ~100줄)
 - 배치 ingest 병렬화 (LLM 병렬 + Neo4j 동시 쓰기, GLM-5.2-Instant)
-- 재수집 (GLM-5.2 + 한국어 프롬프트 + Linear/Notion 본문)
 - RSS 실제 수집 (Engineering Blogs OPML + awesome-devblog YAML)
 - JSON parse retry 로직 (GLM-5.2-Instant JSON 포맷 오류)
 - Neo4j GDS 커뮤니티 감지 (현재 Go 메모리 Louvain → GDS로 대체)
-- include_historical 파라미터 실제 동작 구현 (현재 파라미터만 받고 temporal 필터는 항상 적용, T40)
+- MCP 인증 (CF Access 또는 API key)
 - group_id 기반 접근 제어 (에이전트별 권한 분리, T41)
 - Zep 스타일 자동 Context Block 지능화 (최근 메시지 기반 자동 relevance detection)
 - Episode 기반 provenance (모든 팩트의 출처 추적, Graphiti 패턴)

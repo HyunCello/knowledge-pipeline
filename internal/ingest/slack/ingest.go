@@ -247,7 +247,7 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 	RegisterKnownBotPackages(resolver)
 
 	// Inject resolver into the pipeline's NER adapter if applicable
-	if pipeline.NER != nil {
+	if pipeline != nil && pipeline.NER != nil {
 		if adapter, ok := pipeline.NER.(*ingest.HybridEntityRelationAdapter); ok {
 			adapter.SetResolver(resolver)
 			log.Printf("[slack] IngestFromRaw: entity resolver enabled (%d aliases, %d type overrides)",

@@ -14,6 +14,18 @@ import (
 // Neo4jGraphStore implements GraphStore using Neo4j.
 type Neo4jGraphStore struct {
 	driver neo4j.DriverWithContext
+	// GroupID는 에이전트별 그래프 분리를 위한 네임스페이스 식별자.
+	// 빈 값은 "default"로 취급된다. 모든 Cypher 쿼리는 이 값을 기준으로
+	// Entity 노드를 필터링한다. MCP 핸들러에서 일시적으로 변경 가능.
+	GroupID string
+}
+
+// groupIDOrDefault는 빈 GroupID를 "default"로 정규화한다.
+func (s *Neo4jGraphStore) groupIDOrDefault() string {
+	if s == nil || s.GroupID == "" {
+		return "default"
+	}
+	return s.GroupID
 }
 
 // NewNeo4jGraphStore connects to Neo4j, verifies connectivity, and ensures the
@@ -78,6 +90,15 @@ func (s *Neo4jGraphStore) ensureSchema(ctx context.Context) error {
 			fmt.Printf("[neo4j] fulltext index warning: %v\n", err)
 		}
 	}
+
+	// 기존 Entity 노드 마이그레이션: group_id가 없으면 "default"로 설정
+	// (에이전트별 그래프 분리 기능 추가 이전 데이터 호환성)
+	if _, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity) WHERE e.group_id IS NULL SET e.group_id = 'default'`,
+		nil, neo4j.EagerResultTransformer); err != nil {
+		fmt.Printf("[neo4j] group_id migration warning: %v\n", err)
+	}
+
 	return nil
 }
 
@@ -166,7 +187,12 @@ func aliasesFromJSON(s string) []string {
 }
 
 // nodeProps builds the property map for a node (used in MERGE/CREATE).
+// group_id는 빈 값이면 "default"로 정규화한다 (DuckDB 호환성 유지).
 func nodeProps(n *model.Node) map[string]any {
+	gid := n.GroupID
+	if gid == "" {
+		gid = "default"
+	}
 	return map[string]any{
 		"id":          n.NodeID,
 		"type":        n.EntityType,
@@ -182,6 +208,7 @@ func nodeProps(n *model.Node) map[string]any {
 		"provenance":  n.Provenance,
 		"aliases":     aliasesToJSON(n.Aliases),
 		"merge_count": n.MergeCount,
+		"group_id":    gid,
 	}
 }
 
@@ -245,6 +272,7 @@ func nodeFromProps(props map[string]any) *model.Node {
 		Provenance:  getStr("provenance"),
 		Aliases:     aliasesFromJSON(getStr("aliases")),
 		MergeCount:  getInt("merge_count"),
+		GroupID:     getStr("group_id"),
 	}
 }
 
@@ -268,11 +296,12 @@ func (s *Neo4jGraphStore) GetNode(id string) (*model.Node, error) {
 }
 
 // GetNodeByDescription finds a node by its description (case-insensitive, partial match).
+// group_id로 필터링하여 해당 에이전트 그룹의 노드만 반환한다.
 func (s *Neo4jGraphStore) GetNodeByDescription(desc string) (*model.Node, error) {
 	ctx := context.Background()
 	result, err := neo4j.ExecuteQuery(ctx, s.driver,
-		`MATCH (e:Entity) WHERE toLower(e.description) CONTAINS toLower($desc) RETURN e LIMIT 1`,
-		map[string]any{"desc": desc},
+		`MATCH (e:Entity) WHERE toLower(e.description) CONTAINS toLower($desc) AND e.group_id = $group_id RETURN e LIMIT 1`,
+		map[string]any{"desc": desc, "group_id": s.groupIDOrDefault()},
 		neo4j.EagerResultTransformer,
 	)
 	if err != nil {
@@ -286,12 +315,14 @@ func (s *Neo4jGraphStore) GetNodeByDescription(desc string) (*model.Node, error)
 
 // ResolveNodeID takes a string that may be a UUID or a description and returns
 // the actual node id. Tries UUID → exact id → exact description → partial description.
+// 모든 단계에서 group_id로 필터링하여 해당 에이전트 그룹의 노드만 매칭한다.
 func (s *Neo4jGraphStore) ResolveNodeID(input string) (string, error) {
 	ctx := context.Background()
+	gid := s.groupIDOrDefault()
 	// Try as UUID / exact id first
 	result, err := neo4j.ExecuteQuery(ctx, s.driver,
-		`MATCH (e:Entity {id: $input}) RETURN e.id AS id LIMIT 1`,
-		map[string]any{"input": input},
+		`MATCH (e:Entity {id: $input}) WHERE e.group_id = $group_id RETURN e.id AS id LIMIT 1`,
+		map[string]any{"input": input, "group_id": gid},
 		neo4j.EagerResultTransformer,
 	)
 	if err == nil && len(result.Records) > 0 {
@@ -301,8 +332,8 @@ func (s *Neo4jGraphStore) ResolveNodeID(input string) (string, error) {
 	}
 	// Fallback: exact description match
 	result, err = neo4j.ExecuteQuery(ctx, s.driver,
-		`MATCH (e:Entity) WHERE e.description = $input RETURN e.id AS id LIMIT 1`,
-		map[string]any{"input": input},
+		`MATCH (e:Entity) WHERE e.description = $input AND e.group_id = $group_id RETURN e.id AS id LIMIT 1`,
+		map[string]any{"input": input, "group_id": gid},
 		neo4j.EagerResultTransformer,
 	)
 	if err == nil && len(result.Records) > 0 {
@@ -312,8 +343,8 @@ func (s *Neo4jGraphStore) ResolveNodeID(input string) (string, error) {
 	}
 	// Fallback: partial description match (CONTAINS)
 	result, err = neo4j.ExecuteQuery(ctx, s.driver,
-		`MATCH (e:Entity) WHERE toLower(e.description) CONTAINS toLower($input) RETURN e.id AS id LIMIT 1`,
-		map[string]any{"input": input},
+		`MATCH (e:Entity) WHERE toLower(e.description) CONTAINS toLower($input) AND e.group_id = $group_id RETURN e.id AS id LIMIT 1`,
+		map[string]any{"input": input, "group_id": gid},
 		neo4j.EagerResultTransformer,
 	)
 	if err == nil && len(result.Records) > 0 {
@@ -325,24 +356,25 @@ func (s *Neo4jGraphStore) ResolveNodeID(input string) (string, error) {
 }
 
 // UpsertNode inserts or updates a node using MERGE. Returns (created, error).
+// MERGE 시 group_id를 포함하여 에이전트별 그래프 분리를 보장한다.
 func (s *Neo4jGraphStore) UpsertNode(n *model.Node) (bool, error) {
 	ctx := context.Background()
 	props := nodeProps(n)
 	// Check existence first to report created vs updated
 	checkRes, _ := neo4j.ExecuteQuery(ctx, s.driver,
-		`MATCH (e:Entity {id: $id}) RETURN e.id AS id LIMIT 1`,
-		map[string]any{"id": n.NodeID},
+		`MATCH (e:Entity {id: $id, group_id: $group_id}) RETURN e.id AS id LIMIT 1`,
+		map[string]any{"id": n.NodeID, "group_id": props["group_id"]},
 		neo4j.EagerResultTransformer,
 	)
 	exists := len(checkRes.Records) > 0
 
 	_, err := neo4j.ExecuteQuery(ctx, s.driver,
-		`MERGE (e:Entity {id: $id})
-		 SET e.type = $type, e.description = $description, e.source = $source,
-		     e.category = $category, e.confidence = $confidence, e.rank = $rank,
-		     e.created_by = $created_by, e.source_uri = $source_uri,
-		     e.valid_from = $valid_from, e.valid_to = $valid_to,
-		     e.provenance = $provenance, e.aliases = $aliases, e.merge_count = $merge_count`,
+		`MERGE (e:Entity {id: $id, group_id: $group_id})
+	 SET e.type = $type, e.description = $description, e.source = $source,
+	     e.category = $category, e.confidence = $confidence, e.rank = $rank,
+	     e.created_by = $created_by, e.source_uri = $source_uri,
+	     e.valid_from = $valid_from, e.valid_to = $valid_to,
+	     e.provenance = $provenance, e.aliases = $aliases, e.merge_count = $merge_count`,
 		props,
 		neo4j.EagerResultTransformer,
 	)
@@ -354,8 +386,14 @@ func (s *Neo4jGraphStore) UpsertNode(n *model.Node) (bool, error) {
 
 // UpsertEdge inserts or updates an edge using MERGE. Source and target nodes
 // must already exist.
+//
+// Temporal 기능: 같은 source+target+relation을 가진 기존 엣지가 있으면
+// 기존 엣지의 valid_to를 현재 시간으로 설정(무효화)한 후 새 엣지를 생성한다.
+// 이를 통해 팩트 변경 시 이전 엣지의 시간적 유효성을 추적할 수 있다.
+// (Graphiti의 bi-temporal 패턴 참고)
 func (s *Neo4jGraphStore) UpsertEdge(e *model.Edge) (bool, error) {
 	ctx := context.Background()
+	now := time.Now().UTC().Format(time.RFC3339)
 	// Check existence
 	checkRes, _ := neo4j.ExecuteQuery(ctx, s.driver,
 		`MATCH ()-[r:RELATES_TO {id: $id}]->() RETURN r.id AS id LIMIT 1`,
@@ -363,6 +401,30 @@ func (s *Neo4jGraphStore) UpsertEdge(e *model.Edge) (bool, error) {
 		neo4j.EagerResultTransformer,
 	)
 	exists := len(checkRes.Records) > 0
+
+	// Temporal: 같은 source+target+relation을 가진 기존 엣지 무효화
+	// (valid_to가 비어있거나 NULL인 현재 유효한 엣지만 대상)
+	if _, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (s:Entity {id: $source_id})-[r:RELATES_TO]->(t:Entity {id: $target_id})
+		 WHERE r.relation = $relation AND (r.valid_to IS NULL OR r.valid_to = '')
+		 SET r.valid_to = $now`,
+		map[string]any{
+			"source_id": e.SourceID,
+			"target_id": e.TargetID,
+			"relation":  e.Relation,
+			"now":       now,
+		},
+		neo4j.EagerResultTransformer,
+	); err != nil {
+		// 무효화 실패는 non-fatal (새 엣지 생성은 계속 진행)
+		fmt.Printf("[neo4j] temporal edge invalidation warning: %v\n", err)
+	}
+
+	// 새 엣지의 valid_from이 비어있으면 현재 시간으로 설정
+	validFrom := e.ValidFrom
+	if validFrom == "" {
+		validFrom = now
+	}
 
 	_, err := neo4j.ExecuteQuery(ctx, s.driver,
 		`MATCH (s:Entity {id: $source_id}), (t:Entity {id: $target_id})
@@ -378,7 +440,7 @@ func (s *Neo4jGraphStore) UpsertEdge(e *model.Edge) (bool, error) {
 			"target_id":           e.TargetID,
 			"edge_id":             e.EdgeID,
 			"relation":            e.Relation,
-			"description":        e.Description,
+			"description":         e.Description,
 			"weight":              e.Weight,
 			"source":              e.Source,
 			"category":            e.Category,
@@ -386,7 +448,7 @@ func (s *Neo4jGraphStore) UpsertEdge(e *model.Edge) (bool, error) {
 			"rank":                e.Rank,
 			"created_by":          e.CreatedBy,
 			"source_uri":          e.SourceURI,
-			"valid_from":          e.ValidFrom,
+			"valid_from":          validFrom,
 			"valid_to":            e.ValidTo,
 			"provenance":          e.Provenance,
 			"conflict_resolution": e.ConflictResolution,
@@ -545,17 +607,22 @@ func (s *Neo4jGraphStore) BulkInsertEdges(edges []model.Edge) (int, error) {
 }
 
 // Search1Hop performs 1-hop graph traversal from a node.
+// group_id로 시작 노드를 필터링하고, temporal 필터로 현재 유효한 엣지만 반환한다.
 func (s *Neo4jGraphStore) Search1Hop(input string, relation string, limit int) ([]model.HopResult, error) {
 	nodeID, err := s.ResolveNodeID(input)
 	if err != nil {
 		return nil, fmt.Errorf("search1hop: %w", err)
 	}
 	ctx := context.Background()
+	gid := s.groupIDOrDefault()
 	var cypher string
-	params := map[string]any{"nodeID": nodeID, "limit": limit}
+	params := map[string]any{"nodeID": nodeID, "limit": limit, "group_id": gid}
+	// Temporal 필터: 현재 유효한 엣지만 (valid_to가 비어있거나 미래)
+	temporalFilter := "(r.valid_to IS NULL OR r.valid_to = '' OR r.valid_to > $now)"
+	params["now"] = time.Now().UTC().Format(time.RFC3339)
 	if relation != "" {
-		cypher = `MATCH (n:Entity {id: $nodeID})-[r:RELATES_TO]-(m:Entity)
-		          WHERE r.relation CONTAINS $relation
+		cypher = `MATCH (n:Entity {id: $nodeID, group_id: $group_id})-[r:RELATES_TO]-(m:Entity)
+		          WHERE r.relation CONTAINS $relation AND ` + temporalFilter + `
 		          RETURN m.id AS nodeID, m.type AS type, m.description AS description,
 		                 m.source AS source, m.confidence AS confidence,
 		                 r.id AS edgeID, r.source_id AS edgeSourceID, r.target_id AS edgeTargetID,
@@ -563,7 +630,8 @@ func (s *Neo4jGraphStore) Search1Hop(input string, relation string, limit int) (
 		          LIMIT $limit`
 		params["relation"] = relation
 	} else {
-		cypher = `MATCH (n:Entity {id: $nodeID})-[r:RELATES_TO]-(m:Entity)
+		cypher = `MATCH (n:Entity {id: $nodeID, group_id: $group_id})-[r:RELATES_TO]-(m:Entity)
+		          WHERE ` + temporalFilter + `
 		          RETURN m.id AS nodeID, m.type AS type, m.description AS description,
 		                 m.source AS source, m.confidence AS confidence,
 		                 r.id AS edgeID, startNode(r).id AS edgeSourceID, endNode(r).id AS edgeTargetID,
@@ -598,17 +666,21 @@ func (s *Neo4jGraphStore) Search1Hop(input string, relation string, limit int) (
 }
 
 // Search2Hop performs a 2-hop graph traversal from a node.
+// group_id로 시작 노드를 필터링하고, temporal 필터로 현재 유효한 엣지만 반환한다.
 func (s *Neo4jGraphStore) Search2Hop(input string, relation string, limit int) ([]model.HopResult, error) {
 	nodeID, err := s.ResolveNodeID(input)
 	if err != nil {
 		return nil, fmt.Errorf("search2hop: %w", err)
 	}
 	ctx := context.Background()
-	params := map[string]any{"nodeID": nodeID, "limit": limit}
+	gid := s.groupIDOrDefault()
+	params := map[string]any{"nodeID": nodeID, "limit": limit, "group_id": gid, "now": time.Now().UTC().Format(time.RFC3339)}
+	// Temporal 필터: 두 홉 모두 현재 유효한 엣지만
+	temporalFilter := "(r1.valid_to IS NULL OR r1.valid_to = '' OR r1.valid_to > $now) AND (r2.valid_to IS NULL OR r2.valid_to = '' OR r2.valid_to > $now)"
 	var cypher string
 	if relation != "" {
-		cypher = `MATCH (n1:Entity {id: $nodeID})-[r1:RELATES_TO]-(mid:Entity)-[r2:RELATES_TO]-(n3:Entity)
-		          WHERE n3.id <> $nodeID AND (r1.relation CONTAINS $relation OR r2.relation CONTAINS $relation)
+		cypher = `MATCH (n1:Entity {id: $nodeID, group_id: $group_id})-[r1:RELATES_TO]-(mid:Entity)-[r2:RELATES_TO]-(n3:Entity)
+		          WHERE n3.id <> $nodeID AND (r1.relation CONTAINS $relation OR r2.relation CONTAINS $relation) AND ` + temporalFilter + `
 		          RETURN n3.id AS nodeID, n3.type AS type, n3.description AS description,
 		                 n3.source AS source, n3.confidence AS confidence,
 		                 r2.id AS edgeID, startNode(r2).id AS edgeSourceID, endNode(r2).id AS edgeTargetID,
@@ -617,8 +689,8 @@ func (s *Neo4jGraphStore) Search2Hop(input string, relation string, limit int) (
 		          LIMIT $limit`
 		params["relation"] = relation
 	} else {
-		cypher = `MATCH (n1:Entity {id: $nodeID})-[r1:RELATES_TO]-(mid:Entity)-[r2:RELATES_TO]-(n3:Entity)
-		          WHERE n3.id <> $nodeID
+		cypher = `MATCH (n1:Entity {id: $nodeID, group_id: $group_id})-[r1:RELATES_TO]-(mid:Entity)-[r2:RELATES_TO]-(n3:Entity)
+		          WHERE n3.id <> $nodeID AND ` + temporalFilter + `
 		          RETURN n3.id AS nodeID, n3.type AS type, n3.description AS description,
 		                 n3.source AS source, n3.confidence AS confidence,
 		                 r2.id AS edgeID, startNode(r2).id AS edgeSourceID, endNode(r2).id AS edgeTargetID,
@@ -702,6 +774,18 @@ func (s *Neo4jGraphStore) Stats() (*model.GraphStats, error) {
 			src, _, _ := neo4j.GetRecordValue[string](rec, "source")
 			if cnt, _, e := neo4j.GetRecordValue[int64](rec, "cnt"); e == nil {
 				stats.SourceDist["edges"][src] = int(cnt)
+			}
+		}
+	}
+	// Group ID 분포 (에이전트별 그래프 분리 통계)
+	if r, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity) WHERE e.group_id IS NOT NULL RETURN e.group_id AS group_id, count(e) AS cnt`,
+		nil, neo4j.EagerResultTransformer); err == nil {
+		stats.SourceDist["group_ids"] = make(map[string]int)
+		for _, rec := range r.Records {
+			gid, _, _ := neo4j.GetRecordValue[string](rec, "group_id")
+			if cnt, _, e := neo4j.GetRecordValue[int64](rec, "cnt"); e == nil {
+				stats.SourceDist["group_ids"][gid] = int(cnt)
 			}
 		}
 	}

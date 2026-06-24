@@ -16,6 +16,7 @@ var _ SearchStore = (*Neo4jGraphStore)(nil)
 
 // SearchNodesByKeywords uses Neo4j full-text index (Lucene) to find matching
 // Entity nodes. Returns BM25 scores from Lucene — no Go-side scoring needed.
+// fulltext 결과 후 group_id로 필터링하여 해당 에이전트 그룹의 노드만 반환한다.
 func (s *Neo4jGraphStore) SearchNodesByKeywords(keywords []string, topK int) ([]NodeMatch, error) {
 	if len(keywords) == 0 {
 		return nil, nil
@@ -26,12 +27,13 @@ func (s *Neo4jGraphStore) SearchNodesByKeywords(keywords []string, topK int) ([]
 	result, err := neo4j.ExecuteQuery(ctx, s.driver,
 		`CALL db.index.fulltext.queryNodes('entity_fts', $query)
 		 YIELD node, score
+		 WHERE node.group_id = $group_id
 		 RETURN node.id AS id, node.type AS type, node.description AS description,
 		        node.source AS source, node.category AS category, node.confidence AS confidence,
 		        score
 		 ORDER BY score DESC
 		 LIMIT $limit`,
-		map[string]any{"query": query, "limit": topK},
+		map[string]any{"query": query, "limit": topK, "group_id": s.groupIDOrDefault()},
 		neo4j.EagerResultTransformer)
 	if err != nil {
 		return nil, fmt.Errorf("neo4j fulltext entity search: %w", err)
@@ -56,16 +58,18 @@ func (s *Neo4jGraphStore) SearchNodesByKeywords(keywords []string, topK int) ([]
 }
 
 // GetNodeEdges returns up to topK edges connected to the given node.
+// group_id로 노드를 필터링하고, temporal 필터로 현재 유효한 엣지만 반환한다.
 func (s *Neo4jGraphStore) GetNodeEdges(nodeID string, topK int) ([]EdgeMatch, error) {
 	ctx := context.Background()
 	cypher := `
-		MATCH (n:Entity {id: $nodeID})-[r:RELATES_TO]-(m:Entity)
+		MATCH (n:Entity {id: $nodeID, group_id: $group_id})-[r:RELATES_TO]-(m:Entity)
+		WHERE (r.valid_to IS NULL OR r.valid_to = '' OR r.valid_to > $now)
 		RETURN r.id AS edgeID, startNode(r).id AS sourceID, endNode(r).id AS targetID,
 		       r.relation AS relation, r.description AS description,
 		       r.weight AS weight, r.category AS category
 		LIMIT $limit`
 	result, err := neo4j.ExecuteQuery(ctx, s.driver, cypher,
-		map[string]any{"nodeID": nodeID, "limit": topK},
+		map[string]any{"nodeID": nodeID, "limit": topK, "group_id": s.groupIDOrDefault(), "now": time.Now().UTC().Format(time.RFC3339)},
 		neo4j.EagerResultTransformer)
 	if err != nil {
 		return nil, fmt.Errorf("neo4j get node edges: %w", err)
@@ -106,6 +110,7 @@ func (s *Neo4jGraphStore) GetNodeDescByID(nodeID string) (string, error) {
 
 // SearchNodesByKeywords2Hop uses fulltext to find matching nodes, then
 // traverses 2 hops in a single Cypher query.
+// fulltext 결과 후 group_id로 필터링하고, temporal 필터로 현재 유효한 엣지만 반환한다.
 func (s *Neo4jGraphStore) SearchNodesByKeywords2Hop(keywords []string, topK int) ([]Hop2Match, error) {
 	if len(keywords) == 0 {
 		return nil, nil
@@ -116,15 +121,18 @@ func (s *Neo4jGraphStore) SearchNodesByKeywords2Hop(keywords []string, topK int)
 		`CALL db.index.fulltext.queryNodes('entity_fts', $query)
 		 YIELD node, score
 		 WITH node, score
+		 WHERE node.group_id = $group_id
 		 MATCH (node)-[r1:RELATES_TO]-(mid:Entity)-[r2:RELATES_TO]-(n3:Entity)
 		 WHERE n3.id <> node.id
+		       AND (r1.valid_to IS NULL OR r1.valid_to = '' OR r1.valid_to > $now)
+		       AND (r2.valid_to IS NULL OR r2.valid_to = '' OR r2.valid_to > $now)
 		 RETURN DISTINCT n3.id AS nodeID, n3.type AS type, n3.description AS description,
 		        n3.source AS source, n3.confidence AS confidence,
 		        r2.id AS edgeID, startNode(r2).id AS edgeSrc, endNode(r2).id AS edgeTgt,
 		        r2.relation AS relation, r2.weight AS weight,
 		        r1.relation AS hop1Relation, mid.id AS intermediateID
 		 LIMIT $limit`,
-		map[string]any{"query": query, "limit": topK},
+		map[string]any{"query": query, "limit": topK, "group_id": s.groupIDOrDefault(), "now": time.Now().UTC().Format(time.RFC3339)},
 		neo4j.EagerResultTransformer)
 	if err != nil {
 		return nil, fmt.Errorf("neo4j fulltext 2-hop search: %w", err)
@@ -334,6 +342,7 @@ func (s *Neo4jGraphStore) ListAllCommunities() ([]CommunityData, error) {
 
 // SearchCommunitiesByKeywords uses fulltext to find entities matching keywords,
 // then finds communities containing those entities.
+// fulltext 결과 후 group_id로 필터링하여 해당 에이전트 그룹의 커뮤니티만 반환한다.
 func (s *Neo4jGraphStore) SearchCommunitiesByKeywords(keywords []string, topK int) ([]CommunityMatch, error) {
 	if len(keywords) == 0 {
 		return nil, nil
@@ -344,13 +353,14 @@ func (s *Neo4jGraphStore) SearchCommunitiesByKeywords(keywords []string, topK in
 		`CALL db.index.fulltext.queryNodes('entity_fts', $query)
 		 YIELD node, score
 		 WITH node
+		 WHERE node.group_id = $group_id
 		 MATCH (c:Community)-[:HAS_MEMBER]->(node)
 		 WITH DISTINCT c
 		 RETURN c.id AS community_id, c.node_count AS node_count,
 		        c.edge_count AS edge_count, c.modularity AS modularity
 		 ORDER BY c.node_count DESC
 		 LIMIT $limit`,
-		map[string]any{"query": query, "limit": topK},
+		map[string]any{"query": query, "limit": topK, "group_id": s.groupIDOrDefault()},
 		neo4j.EagerResultTransformer)
 	if err != nil {
 		return nil, fmt.Errorf("neo4j fulltext community search: %w", err)

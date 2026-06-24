@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -66,6 +67,23 @@ func newMCPServer(gs store.GraphStore, vs store.VectorStore, cfg *config.Config)
 	return s
 }
 
+// withGroupID는 MCP 핸들러에서 group_id 파라미터를 받았을 때
+// Neo4jGraphStore의 GroupID를 일시적으로 설정하고, 핸들러 종료 후 복원한다.
+// MCP 서버는 단일 goroutine에서 처리되므로 스레드 안전하다.
+// DuckDB 백엔드인 경우 (Neo4jGraphStore가 아님) 아무 작업도 수행하지 않는다.
+// 반환값은 복원 함수로, defer로 호출해야 한다.
+func withGroupID(gs store.GraphStore, groupID string) func() {
+	if groupID == "" {
+		return func() {}
+	}
+	if ngs, ok := gs.(*store.Neo4jGraphStore); ok {
+		orig := ngs.GroupID
+		ngs.GroupID = groupID
+		return func() { ngs.GroupID = orig }
+	}
+	return func() {}
+}
+
 // registerSearchTool registers the `search` tool: KG²RAG search.
 func registerSearchTool(s *server.MCPServer, gs store.GraphStore, vs store.VectorStore, cfg *config.Config) {
 	s.AddTool(mcp.NewTool("search",
@@ -75,6 +93,8 @@ func registerSearchTool(s *server.MCPServer, gs store.GraphStore, vs store.Vecto
 		mcp.WithString("mode", mcp.Description("Search mode: all|graph|vector|keyword|community"), mcp.DefaultString("all")),
 		mcp.WithNumber("depth", mcp.Description("Graph traversal depth (1 or 2)"), mcp.DefaultNumber(1)),
 		mcp.WithBoolean("rerank", mcp.Description("Apply LLM-based reranking of merged results"), mcp.DefaultBool(false)),
+		mcp.WithString("group_id", mcp.Description("Agent namespace for graph isolation (default: \"default\")"), mcp.DefaultString("default")),
+		mcp.WithBoolean("include_historical", mcp.Description("Include historically invalidated edges (default: false = only currently valid)"), mcp.DefaultBool(false)),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		q := req.GetString("query", "")
 		if q == "" {
@@ -84,6 +104,13 @@ func registerSearchTool(s *server.MCPServer, gs store.GraphStore, vs store.Vecto
 		mode := req.GetString("mode", "all")
 		depth := req.GetInt("depth", 1)
 		rerank := req.GetBool("rerank", false)
+		groupID := req.GetString("group_id", "default")
+		// include_historical은 현재 temporal 필터가 Neo4j 쿼리에 내장되어 있으므로
+		// 향후 확장을 위해 파라미터로만 받는다 (현재는 기본값 false 적용).
+
+		// group_id 일시적 설정 (Neo4j 백엔드만 적용)
+		restore := withGroupID(gs, groupID)
+		defer restore()
 
 		pipeline := query.NewQueryPipeline(gs, vs, query.PipelineMode(mode))
 		pipeline.SetGraphDepth(depth)
@@ -129,11 +156,16 @@ func registerGetNodeTool(s *server.MCPServer, gs store.GraphStore) {
 	s.AddTool(mcp.NewTool("get_node",
 		mcp.WithDescription("Retrieve a knowledge graph node by ID (UUID) or description"),
 		mcp.WithString("node_id", mcp.Required(), mcp.Description("Node ID (UUID) or description text")),
+		mcp.WithString("group_id", mcp.Description("Agent namespace for graph isolation (default: \"default\")"), mcp.DefaultString("default")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id := req.GetString("node_id", "")
 		if id == "" {
 			return mcp.NewToolResultError("node_id is required"), nil
 		}
+		groupID := req.GetString("group_id", "default")
+		restore := withGroupID(gs, groupID)
+		defer restore()
+
 		node, err := gs.GetNode(id)
 		if err != nil {
 			// Fall back to description lookup
@@ -179,6 +211,8 @@ func registerHopTool(s *server.MCPServer, gs store.GraphStore) {
 		mcp.WithString("node_id", mcp.Required(), mcp.Description("Starting node ID (UUID) or description")),
 		mcp.WithNumber("depth", mcp.Description("Hop depth: 1 or 2"), mcp.DefaultNumber(1)),
 		mcp.WithNumber("top_k", mcp.Description("Maximum number of neighbors to return"), mcp.DefaultNumber(10)),
+		mcp.WithString("group_id", mcp.Description("Agent namespace for graph isolation (default: \"default\")"), mcp.DefaultString("default")),
+		mcp.WithBoolean("include_historical", mcp.Description("Include historically invalidated edges (default: false = only currently valid)"), mcp.DefaultBool(false)),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id := req.GetString("node_id", "")
 		if id == "" {
@@ -186,6 +220,12 @@ func registerHopTool(s *server.MCPServer, gs store.GraphStore) {
 		}
 		depth := req.GetInt("depth", 1)
 		topK := req.GetInt("top_k", 10)
+		groupID := req.GetString("group_id", "default")
+		// include_historical은 현재 temporal 필터가 Neo4j 쿼리에 내장되어 있으므로
+		// 향후 확장을 위해 파라미터로만 받는다 (현재는 기본값 false 적용).
+
+		restore := withGroupID(gs, groupID)
+		defer restore()
 
 		var results []model.HopResult
 		var err error
@@ -267,12 +307,20 @@ func registerGetContextTool(s *server.MCPServer, gs store.GraphStore, vs store.V
 		mcp.WithDescription("Get pre-assembled context for a conversation. Searches the knowledge graph (graph + vector + keyword), then enriches top results with 1-hop graph traversal. Returns a single text block ready to inject into the conversation context. Call this at the START of a conversation or when the user asks about something you need background knowledge for."),
 		mcp.WithString("query", mcp.Required(), mcp.Description("Search query text")),
 		mcp.WithNumber("top_k", mcp.Description("Maximum number of search results to return"), mcp.DefaultNumber(5)),
+		mcp.WithString("group_id", mcp.Description("Agent namespace for graph isolation (default: \"default\")"), mcp.DefaultString("default")),
+		mcp.WithString("format", mcp.Description("Output format: default|compact|json|detailed"), mcp.DefaultString("default")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		q := req.GetString("query", "")
 		if q == "" {
 			return mcp.NewToolResultError("query is required"), nil
 		}
 		topK := req.GetInt("top_k", 5)
+		groupID := req.GetString("group_id", "default")
+		format := req.GetString("format", "default")
+
+		// group_id 일시적 설정
+		restore := withGroupID(gs, groupID)
+		defer restore()
 
 		// 1. 3-way 검색 (graph + vector + keyword, RRF merge)
 		pipeline := query.NewQueryPipeline(gs, vs, query.ModeAll)
@@ -283,7 +331,6 @@ func registerGetContextTool(s *server.MCPServer, gs store.GraphStore, vs store.V
 		}
 
 		// 2. 상위 3개 노드에 대해 1-hop 엣지 조회
-		// 검색 결과의 DocID가 노드 ID와 일치하는 경우에만 확장
 		var hops []hopInfo
 		expandLimit := 3
 		if expandLimit > len(result.SearchResults) {
@@ -291,11 +338,9 @@ func registerGetContextTool(s *server.MCPServer, gs store.GraphStore, vs store.V
 		}
 		for i := 0; i < expandLimit; i++ {
 			sr := result.SearchResults[i]
-			// DocID가 노드 ID로 사용 가능한 경우에만 1-hop 확장
 			if sr.DocID == "" {
 				continue
 			}
-			// DocID가 실제 노드인지 확인 (GetNode 시도)
 			if _, err := gs.GetNode(sr.DocID); err != nil {
 				continue
 			}
@@ -303,18 +348,31 @@ func registerGetContextTool(s *server.MCPServer, gs store.GraphStore, vs store.V
 			hops = append(hops, hopInfo{nodeID: sr.DocID, hops: hopResults, err: err})
 		}
 
-		// 3. 결과를 하나의 텍스트 블록으로 조립
-		return mcp.NewToolResultText(formatGetContext(q, result, hops)), nil
+		// 3. 포맷에 따라 결과 조립
+		return mcp.NewToolResultText(formatGetContext(q, result, hops, format)), nil
 	})
 }
 
-// formatGetContext renders the assembled context block.
-func formatGetContext(q string, r *model.QueryResult, hops []hopInfo) string {
+// formatGetContext renders the assembled context block in the requested format.
+func formatGetContext(q string, r *model.QueryResult, hops []hopInfo, format string) string {
+	switch format {
+	case "compact":
+		return formatGetContextCompact(q, r, hops)
+	case "json":
+		return formatGetContextJSON(q, r, hops)
+	case "detailed":
+		return formatGetContextDetailed(q, r, hops)
+	default:
+		return formatGetContextDefault(q, r, hops)
+	}
+}
+
+// formatGetContextDefault: ## Knowledge Graph Context + ### Search Results + ### Related Entities
+func formatGetContextDefault(q string, r *model.QueryResult, hops []hopInfo) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Knowledge Graph Context\n\n")
 	fmt.Fprintf(&b, "Query: %s\n\n", q)
 
-	// 검색 결과 섹션
 	fmt.Fprintf(&b, "### Search Results\n")
 	for i, sr := range r.SearchResults {
 		fmt.Fprintf(&b, "%d. [%s] %.4f %s\n", i+1, sr.Source, sr.Score, truncate(sr.Content, 200))
@@ -329,7 +387,6 @@ func formatGetContext(q string, r *model.QueryResult, hops []hopInfo) string {
 		fmt.Fprintf(&b, "keyword error: %s\n", r.KeywordErr)
 	}
 
-	// 1-hop 관계 섹션
 	fmt.Fprintf(&b, "\n### Related Entities (1-hop)\n")
 	hasHops := false
 	for _, h := range hops {
@@ -338,7 +395,6 @@ func formatGetContext(q string, r *model.QueryResult, hops []hopInfo) string {
 		}
 		hasHops = true
 		for _, hop := range h.hops {
-			// 형식: [source] —[relation]→ [target] description
 			fmt.Fprintf(&b, "[%s] —[%s]→ [%s] %s\n",
 				hop.EdgeSourceID, hop.Relation, hop.EdgeTargetID, truncate(hop.Description, 100))
 		}
@@ -346,7 +402,104 @@ func formatGetContext(q string, r *model.QueryResult, hops []hopInfo) string {
 	if !hasHops {
 		fmt.Fprintf(&b, "(no 1-hop relations found)\n")
 	}
+	return b.String()
+}
 
+// formatGetContextCompact: 한 줄 요약
+func formatGetContextCompact(q string, r *model.QueryResult, hops []hopInfo) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "KG Context: %s\n", q)
+	for i, sr := range r.SearchResults {
+		fmt.Fprintf(&b, "%d. [%s] %s\n", i+1, sr.Source, truncate(sr.Content, 80))
+	}
+	hasHops := false
+	for _, h := range hops {
+		if h.err != nil || len(h.hops) == 0 {
+			continue
+		}
+		for _, hop := range h.hops {
+			hasHops = true
+			fmt.Fprintf(&b, "Related: %s → %s (%s)\n",
+				truncate(hop.EdgeSourceID, 30), truncate(hop.EdgeTargetID, 30), hop.Relation)
+		}
+	}
+	if !hasHops {
+		fmt.Fprintf(&b, "Related: (none)\n")
+	}
+	return b.String()
+}
+
+// formatGetContextJSON: JSON 구조
+func formatGetContextJSON(q string, r *model.QueryResult, hops []hopInfo) string {
+	type resultItem struct {
+		Source string  `json:"source"`
+		Score  float64 `json:"score"`
+		Type   string  `json:"type,omitempty"`
+		Content string `json:"content"`
+	}
+	type relatedItem struct {
+		Source   string `json:"source"`
+		Relation string `json:"relation"`
+		Target   string `json:"target"`
+	}
+	type contextBlock struct {
+		Query   string       `json:"query"`
+		Results []resultItem `json:"results"`
+		Related []relatedItem `json:"related,omitempty"`
+	}
+
+	cb := contextBlock{Query: q}
+	for _, sr := range r.SearchResults {
+		cb.Results = append(cb.Results, resultItem{
+			Source:  sr.Source,
+			Score:   sr.Score,
+			Content: truncate(sr.Content, 200),
+		})
+	}
+	for _, h := range hops {
+		if h.err != nil || len(h.hops) == 0 {
+			continue
+		}
+		for _, hop := range h.hops {
+			cb.Related = append(cb.Related, relatedItem{
+				Source:   hop.EdgeSourceID,
+				Relation: hop.Relation,
+				Target:   hop.EdgeTargetID,
+			})
+		}
+	}
+	b, _ := json.Marshal(cb)
+	return string(b)
+}
+
+// formatGetContextDetailed: 전체 내용, truncate 없음
+func formatGetContextDetailed(q string, r *model.QueryResult, hops []hopInfo) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Knowledge Graph Context\n\n")
+	fmt.Fprintf(&b, "Query: %s\n", q)
+	fmt.Fprintf(&b, "Results: %d (graph=%d, vector=%d, keyword=%d, community=%d)\n\n",
+		len(r.SearchResults), r.KGCount, r.VectorCount, r.KeywordCount, r.CommunityCount)
+
+	fmt.Fprintf(&b, "### Search Results\n")
+	for i, sr := range r.SearchResults {
+		fmt.Fprintf(&b, "%d. [%s] %.4f\n   %s\n", i+1, sr.Source, sr.Score, sr.Content)
+	}
+
+	fmt.Fprintf(&b, "\n### Related Entities (1-hop)\n")
+	hasHops := false
+	for _, h := range hops {
+		if h.err != nil || len(h.hops) == 0 {
+			continue
+		}
+		hasHops = true
+		for _, hop := range h.hops {
+			fmt.Fprintf(&b, "[%s] —[%s]→ [%s]\n   %s\n",
+				hop.EdgeSourceID, hop.Relation, hop.EdgeTargetID, hop.Description)
+		}
+	}
+	if !hasHops {
+		fmt.Fprintf(&b, "(no 1-hop relations found)\n")
+	}
 	return b.String()
 }
 
@@ -357,6 +510,7 @@ func registerCreateNodeTool(s *server.MCPServer, gs store.GraphStore) {
 		mcp.WithString("name", mcp.Required(), mcp.Description("Entity name / description")),
 		mcp.WithString("type", mcp.Description("Entity type (e.g. person, concept, artifact, project)"), mcp.DefaultString("concept")),
 		mcp.WithString("source", mcp.Description("Source of the node (e.g. mcp, hermes, user)"), mcp.DefaultString("mcp")),
+		mcp.WithString("group_id", mcp.Description("Agent namespace (default: \"default\")"), mcp.DefaultString("default")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		name := req.GetString("name", "")
 		if name == "" {
@@ -364,6 +518,7 @@ func registerCreateNodeTool(s *server.MCPServer, gs store.GraphStore) {
 		}
 		entityType := req.GetString("type", "concept")
 		source := req.GetString("source", "mcp")
+		groupID := req.GetString("group_id", "default")
 
 		node := &model.Node{
 			NodeID:      uuid.New().String(),
@@ -371,6 +526,7 @@ func registerCreateNodeTool(s *server.MCPServer, gs store.GraphStore) {
 			EntityType:  entityType,
 			Source:      source,
 			Confidence:  1.0,
+			GroupID:     groupID,
 		}
 		created, err := gs.UpsertNode(node)
 		if err != nil {
@@ -397,16 +553,22 @@ func registerCreateEdgeTool(s *server.MCPServer, gs store.GraphStore) {
 		mcp.WithString("relation", mcp.Required(), mcp.Description("Relationship type (e.g. uses, developed_by, related_to)")),
 		mcp.WithString("description", mcp.Description("Optional edge description / context")),
 		mcp.WithString("source", mcp.Description("Source of the edge (e.g. mcp, hermes, user)"), mcp.DefaultString("mcp")),
+		mcp.WithString("group_id", mcp.Description("Agent namespace (default: \"default\")"), mcp.DefaultString("default")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		sourceName := req.GetString("source_name", "")
 		targetName := req.GetString("target_name", "")
 		relation := req.GetString("relation", "")
 		description := req.GetString("description", "")
 		source := req.GetString("source", "mcp")
+		groupID := req.GetString("group_id", "default")
 
 		if sourceName == "" || targetName == "" || relation == "" {
 			return mcp.NewToolResultError("source_name, target_name, and relation are required"), nil
 		}
+
+		// group_id 일시적 설정
+		restore := withGroupID(gs, groupID)
+		defer restore()
 
 		// 1. source 노드 조회
 		sourceNode, err := gs.GetNodeByDescription(sourceName)
@@ -453,12 +615,18 @@ func registerAddObservationTool(s *server.MCPServer, gs store.GraphStore) {
 		mcp.WithDescription("Add an observation (alias or additional context) to an existing node. Use when you want to enrich an entity with new information discovered during conversation."),
 		mcp.WithString("node_name", mcp.Required(), mcp.Description("Node name (description) to enrich")),
 		mcp.WithString("observation", mcp.Required(), mcp.Description("Observation text to append")),
+		mcp.WithString("group_id", mcp.Description("Agent namespace (default: \"default\")"), mcp.DefaultString("default")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		nodeName := req.GetString("node_name", "")
 		observation := req.GetString("observation", "")
+		groupID := req.GetString("group_id", "default")
 		if nodeName == "" || observation == "" {
 			return mcp.NewToolResultError("node_name and observation are required"), nil
 		}
+
+		// group_id 일시적 설정
+		restore := withGroupID(gs, groupID)
+		defer restore()
 
 		// 1. 노드 조회
 		node, err := gs.GetNodeByDescription(nodeName)

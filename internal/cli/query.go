@@ -8,8 +8,8 @@ import (
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/query"
 	"github.com/spf13/cobra"
-	"github.com/hyuncello/kg/internal/app"
 	"github.com/hyuncello/kg/internal/textutil"
+	"github.com/hyuncello/kg/internal/storeinit"
 )
 
 func NewQueryCmd() *cobra.Command {
@@ -41,7 +41,7 @@ Results are printed as JSON to stdout when --json is set.`,
 				dbPath = flagDBPath
 			}
 
-			gs, vs, cleanup, err := app.OpenStores(cfg, dbPath)
+			gs, vs, cleanup, err := storeinit.OpenStores(cfg, dbPath)
 			if err != nil {
 				return err
 			}

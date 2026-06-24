@@ -1,4 +1,4 @@
-package ingester
+package cli
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/ingest/rss"
-	"github.com/hyuncello/kg/internal/app"
+	"github.com/hyuncello/kg/internal/storeinit"
 )
 
 func ingestRSS(ctx context.Context, feedURLs []string, opmlURL, devblogURL string, dryRun bool, limit int, dbPath string, incremental bool) error {
@@ -38,7 +38,7 @@ func ingestRSS(ctx context.Context, feedURLs []string, opmlURL, devblogURL strin
 		if effectiveDBPath == "" {
 			effectiveDBPath = cfg.DBPath
 		}
-		gs, cleanup, err := app.OpenGraphStoreOnly(cfg, effectiveDBPath)
+		gs, cleanup, err := storeinit.OpenGraphStoreOnly(cfg, effectiveDBPath)
 		if err != nil {
 			return fmt.Errorf("open graph store for watermark: %w", err)
 		}

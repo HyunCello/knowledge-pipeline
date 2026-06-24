@@ -1,4 +1,4 @@
-package ingester
+package cli
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/ingest"
 	"github.com/hyuncello/kg/internal/ingest/slack"
-	"github.com/hyuncello/kg/internal/app"
+	"github.com/hyuncello/kg/internal/storeinit"
 )
 
 func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit int, dbPath string, incremental bool, fetchOnly bool, fromRaw string) error {
@@ -130,7 +130,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 		if effectiveDBPath == "" {
 			effectiveDBPath = cfg.DBPath
 		}
-		gs, cleanup, err := app.OpenGraphStoreOnly(cfg, effectiveDBPath)
+		gs, cleanup, err := storeinit.OpenGraphStoreOnly(cfg, effectiveDBPath)
 		if err != nil {
 			return fmt.Errorf("open graph store for watermark: %w", err)
 		}

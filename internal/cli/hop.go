@@ -8,8 +8,8 @@ import (
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/model"
 	"github.com/spf13/cobra"
-	"github.com/hyuncello/kg/internal/app"
 	"github.com/hyuncello/kg/internal/textutil"
+	"github.com/hyuncello/kg/internal/storeinit"
 )
 
 func NewHopCmd() *cobra.Command {
@@ -34,7 +34,7 @@ func NewHopCmd() *cobra.Command {
 				dbPath = flagDBPath
 			}
 
-			gs, cleanup, err := app.OpenGraphStoreOnly(cfg, dbPath)
+			gs, cleanup, err := storeinit.OpenGraphStoreOnly(cfg, dbPath)
 			if err != nil {
 				return err
 			}

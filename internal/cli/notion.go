@@ -1,4 +1,4 @@
-package ingester
+package cli
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/ingest/notion"
-	"github.com/hyuncello/kg/internal/app"
+	"github.com/hyuncello/kg/internal/storeinit"
 )
 
 func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, dbPath string, incremental bool) error {
@@ -39,7 +39,7 @@ func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, 
 		if effectiveDBPath == "" {
 			effectiveDBPath = cfg.DBPath
 		}
-		gs, cleanup, err := app.OpenGraphStoreOnly(cfg, effectiveDBPath)
+		gs, cleanup, err := storeinit.OpenGraphStoreOnly(cfg, effectiveDBPath)
 		if err != nil {
 			return fmt.Errorf("open graph store for watermark: %w", err)
 		}

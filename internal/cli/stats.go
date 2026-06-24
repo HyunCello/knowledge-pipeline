@@ -7,7 +7,7 @@ import (
 
 	"github.com/hyuncello/kg/config"
 	"github.com/spf13/cobra"
-	"github.com/hyuncello/kg/internal/app"
+	"github.com/hyuncello/kg/internal/storeinit"
 )
 
 func NewStatsCmd() *cobra.Command {
@@ -29,7 +29,7 @@ func NewStatsCmd() *cobra.Command {
 				dbPath = flagDBPath
 			}
 
-			gs, cleanup, err := app.OpenGraphStoreOnly(cfg, dbPath)
+			gs, cleanup, err := storeinit.OpenGraphStoreOnly(cfg, dbPath)
 			if err != nil {
 				return err
 			}

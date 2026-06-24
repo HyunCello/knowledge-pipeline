@@ -1,4 +1,4 @@
-package ingester
+package cli
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/ingest/linear"
-	"github.com/hyuncello/kg/internal/app"
+	"github.com/hyuncello/kg/internal/storeinit"
 )
 
 func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, dbPath string, incremental bool) error {
@@ -33,7 +33,7 @@ func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, db
 		if effectiveDBPath == "" {
 			effectiveDBPath = cfg.DBPath
 		}
-		gs, cleanup, err := app.OpenGraphStoreOnly(cfg, effectiveDBPath)
+		gs, cleanup, err := storeinit.OpenGraphStoreOnly(cfg, effectiveDBPath)
 		if err != nil {
 			return fmt.Errorf("open graph store for watermark: %w", err)
 		}

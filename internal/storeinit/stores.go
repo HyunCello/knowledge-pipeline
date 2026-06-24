@@ -1,4 +1,4 @@
-package app
+package storeinit
 
 import (
 	"fmt"
@@ -13,11 +13,6 @@ import (
 // openStores creates a GraphStore and VectorStore based on config.
 // When cfg.Neo4j.URI is set, it uses Neo4j; otherwise it falls back to DuckDB.
 // Returns (graphStore, vectorStore, cleanup, error).
-//
-// The cleanup function closes the stores. For DuckDB, the VectorStore shares
-// the GraphStore's *sql.DB connection (single-writer constraint), so only the
-// GraphStore is closed. For Neo4j, the VectorStore shares the driver, so only
-// the GraphStore (driver) is closed.
 func OpenStores(cfg *config.Config, dbPath string) (store.GraphStore, store.VectorStore, func(), error) {
 	if cfg.Neo4j.URI != "" {
 		return openNeo4jStores(cfg)
@@ -51,7 +46,6 @@ func openNeo4jStores(cfg *config.Config) (store.GraphStore, store.VectorStore, f
 		return nil, nil, nil, fmt.Errorf("open neo4j vector store: %w", err)
 	}
 	cleanup := func() { gs.Close() }
-	// Return as interfaces
 	var graphStore store.GraphStore = gs
 	var vectorStore store.VectorStore = vs
 	return graphStore, vectorStore, cleanup, nil
@@ -79,7 +73,6 @@ func openDuckDBStores(cfg *config.Config, dbPath string) (store.GraphStore, stor
 		return nil, nil, nil, fmt.Errorf("open duckdb vector store: %w", err)
 	}
 	cleanup := func() { gs.Close() }
-	// Return as interfaces
 	var graphStore store.GraphStore = gs
 	var vectorStore store.VectorStore = vs
 	return graphStore, vectorStore, cleanup, nil

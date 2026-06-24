@@ -1,4 +1,4 @@
-package ingester
+package cli
 
 import (
 	"fmt"
@@ -11,7 +11,7 @@ import (
 	"github.com/hyuncello/kg/internal/ingest"
 	"github.com/hyuncello/kg/internal/ingest/linear"
 	"github.com/spf13/cobra"
-	"github.com/hyuncello/kg/internal/app"
+	"github.com/hyuncello/kg/internal/storeinit"
 )
 
 // newPipeline creates an IngestPipeline with GraphStore + VectorStore.
@@ -25,7 +25,7 @@ func NewPipeline(dbPath string, chunker chunk.SourceChunker) (*ingest.IngestPipe
 		dbPath = cfg.DBPath
 	}
 
-	gs, vs, cleanup, err := app.OpenStores(cfg, dbPath)
+	gs, vs, cleanup, err := storeinit.OpenStores(cfg, dbPath)
 	if err != nil {
 		return nil, nil, err
 	}

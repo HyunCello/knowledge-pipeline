@@ -9,7 +9,7 @@ import (
 	"github.com/hyuncello/kg/internal/store"
 	"github.com/hyuncello/kg/internal/store/neo4j"
 	"github.com/mark3labs/mcp-go/server"
-	"github.com/hyuncello/kg/internal/app"
+	"github.com/hyuncello/kg/internal/storeinit"
 )
 
 // MCPTransport selects how the MCP server listens.
@@ -28,7 +28,7 @@ func RunMCP(transport MCPTransport, addr string) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	gs, vs, cleanup, err := app.OpenStores(cfg, cfg.DBPath)
+	gs, vs, cleanup, err := storeinit.OpenStores(cfg, cfg.DBPath)
 	if err != nil {
 		return err
 	}

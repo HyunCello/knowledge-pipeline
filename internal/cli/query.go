@@ -9,6 +9,7 @@ import (
 	"github.com/hyuncello/kg/internal/query"
 	"github.com/spf13/cobra"
 	"github.com/hyuncello/kg/internal/app"
+	"github.com/hyuncello/kg/internal/textutil"
 )
 
 func NewQueryCmd() *cobra.Command {
@@ -74,7 +75,7 @@ Results are printed as JSON to stdout when --json is set.`,
 				len(result.SearchResults), result.KGCount, result.VectorCount, result.KeywordCount)
 			fmt.Println("---")
 			for i, r := range result.SearchResults {
-				fmt.Printf("%d. [%s] %.4f %s\n", i+1, r.Source, r.Score, app.Truncate(r.Content, 120))
+				fmt.Printf("%d. [%s] %.4f %s\n", i+1, r.Source, r.Score, textutil.Truncate(r.Content, 120))
 			}
 			if result.GraphErr != "" {
 				fmt.Printf("graph error: %s\n", result.GraphErr)

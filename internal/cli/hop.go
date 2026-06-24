@@ -9,6 +9,7 @@ import (
 	"github.com/hyuncello/kg/internal/model"
 	"github.com/spf13/cobra"
 	"github.com/hyuncello/kg/internal/app"
+	"github.com/hyuncello/kg/internal/textutil"
 )
 
 func NewHopCmd() *cobra.Command {
@@ -64,10 +65,10 @@ func NewHopCmd() *cobra.Command {
 				if r.Hop == 2 && r.IntermediateID != "" {
 					fmt.Printf("%d. [%s] —[%s]→ [%s] —[%s]→ [%s] %s\n",
 						i+1, r.EdgeSourceID, r.Hop1Relation, r.IntermediateID,
-						r.Relation, r.EdgeTargetID, app.Truncate(r.Description, 80))
+						r.Relation, r.EdgeTargetID, textutil.Truncate(r.Description, 80))
 				} else {
 					fmt.Printf("%d. [%s] %s —%s→ [%s] %s\n",
-						i+1, r.EdgeSourceID, r.Relation, r.EdgeDesc, r.EdgeTargetID, app.Truncate(r.Description, 80))
+						i+1, r.EdgeSourceID, r.Relation, r.EdgeDesc, r.EdgeTargetID, textutil.Truncate(r.Description, 80))
 				}
 			}
 			return nil

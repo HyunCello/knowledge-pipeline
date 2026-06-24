@@ -8,7 +8,7 @@ import (
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/extract"
 	"github.com/spf13/cobra"
-	"github.com/hyuncello/kg/internal/app"
+	"github.com/hyuncello/kg/internal/textutil"
 )
 
 func NewExtractCmd() *cobra.Command {
@@ -76,7 +76,7 @@ func NewExtractCmd() *cobra.Command {
 
 			fmt.Printf("Extracted %d entities (method=%s)\n", result.Count, result.Method)
 			for i, e := range result.Entities {
-				fmt.Printf("%d. [%s] %s — %s\n", i+1, e.Type, e.Name, app.Truncate(e.Description, 80))
+				fmt.Printf("%d. [%s] %s — %s\n", i+1, e.Type, e.Name, textutil.Truncate(e.Description, 80))
 			}
 			return nil
 		},

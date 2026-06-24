@@ -15,7 +15,7 @@ func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, 
 	// Read API key from env
 	apiKey := os.Getenv("NOTION_API_KEY")
 	if apiKey == "" {
-		apiKey = app.ReadEnvKeyValue("NOTION_API_KEY")
+		apiKey = config.ReadEnvKeyValue("NOTION_API_KEY")
 	}
 	if apiKey == "" {
 		return fmt.Errorf("NOTION_API_KEY not set: export NOTION_API_KEY or add to ~/.hermes/.env")

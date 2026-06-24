@@ -15,7 +15,7 @@ func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, db
 	// Read API key from env
 	apiKey := os.Getenv("LINEAR_API_KEY")
 	if apiKey == "" {
-		apiKey = app.ReadEnvKeyValue("LINEAR_API_KEY")
+		apiKey = config.ReadEnvKeyValue("LINEAR_API_KEY")
 	}
 	if apiKey == "" {
 		return fmt.Errorf("LINEAR_API_KEY not set: export LINEAR_API_KEY or add to ~/.hermes/.env")

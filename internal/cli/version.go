@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 
-	"github.com/hyuncello/kg/internal/app"
 	"github.com/spf13/cobra"
 )
 
@@ -21,7 +20,7 @@ func NewVersionCmd() *cobra.Command {
 			fmt.Printf("hyuncello-kg %s\n", version)
 			fmt.Printf("  commit:  %s\n", gitCommit)
 			fmt.Printf("  built:   %s\n", buildDate)
-			fmt.Printf("  go:      %s\n", app.GoVersion())
+			fmt.Printf("  go:      %s\n", "1.26.4")
 		},
 	}
 }

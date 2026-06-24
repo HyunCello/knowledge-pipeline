@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"fmt"
 	"os"
 
@@ -182,4 +183,42 @@ func expandHome(path string) string {
 		return home + path[1:]
 	}
 	return path
+}
+
+
+// ReadEnvKeyValue reads a specific key from ~/.hermes/.env
+func ReadEnvKeyValue(key string) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	data, err := os.ReadFile(home + "/.hermes/.env")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") || line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		k := strings.TrimSpace(parts[0])
+		v := strings.TrimSpace(parts[1])
+		if k == key {
+			return v
+		}
+	}
+	return ""
+}
+
+// ReadEnvFile reads LINEAR_API_KEY from ~/.hermes/.env
+// Deprecated: use ReadEnvKeyValue instead
+func ReadEnvFile(existing string) string {
+	if existing != "" {
+		return existing
+	}
+	return ReadEnvKeyValue("LINEAR_API_KEY")
 }

@@ -75,7 +75,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 	if fetchOnly {
 		apiToken := os.Getenv("SLACK_USER_TOKEN")
 		if apiToken == "" {
-			apiToken = app.ReadEnvKeyValue("SLACK_USER_TOKEN")
+			apiToken = config.ReadEnvKeyValue("SLACK_USER_TOKEN")
 		}
 		if apiToken == "" {
 			return fmt.Errorf("SLACK_USER_TOKEN not set")
@@ -111,7 +111,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 	// ── Mode: full (fetch + extract) ──
 	apiToken := os.Getenv("SLACK_USER_TOKEN")
 	if apiToken == "" {
-		apiToken = app.ReadEnvKeyValue("SLACK_USER_TOKEN")
+		apiToken = config.ReadEnvKeyValue("SLACK_USER_TOKEN")
 	}
 	if apiToken == "" {
 		return fmt.Errorf("SLACK_USER_TOKEN not set: export SLACK_USER_TOKEN or add to ~/.hermes/.env")

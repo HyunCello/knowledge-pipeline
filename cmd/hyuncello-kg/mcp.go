@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/hyuncello/kg/config"
@@ -13,9 +14,17 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
+// MCPTransport selects how the MCP server listens.
+type MCPTransport string
+
+const (
+	TransportStdio MCPTransport = "stdio"
+	TransportHTTP  MCPTransport = "http"
+)
+
 // runMCP loads config, opens stores (Neo4j or DuckDB based on config), registers
-// all KG tools on an MCP server, and serves over stdio.
-func runMCP() error {
+// all KG tools on an MCP server, and serves over the chosen transport.
+func runMCP(transport MCPTransport, addr string) error {
 	cfg, err := config.Load("")
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
@@ -28,7 +37,15 @@ func runMCP() error {
 	defer cleanup()
 
 	s := newMCPServer(gs, vs, cfg)
-	return server.ServeStdio(s)
+
+	switch transport {
+	case TransportHTTP:
+		httpServer := server.NewStreamableHTTPServer(s)
+		fmt.Fprintf(os.Stderr, "MCP server listening on http://%s/mcp\n", addr)
+		return httpServer.Start(addr)
+	default:
+		return server.ServeStdio(s)
+	}
 }
 
 // newMCPServer builds an *server.MCPServer with all hyuncello-kg tools registered.

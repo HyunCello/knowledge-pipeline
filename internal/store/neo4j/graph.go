@@ -370,11 +370,14 @@ func (s *GraphStore) UpsertNode(n *model.Node) (bool, error) {
 
 	_, err := neo4j.ExecuteQuery(ctx, s.driver,
 		`MERGE (e:Entity {id: $id, group_id: $group_id})
-	 SET e.type = $type, e.description = $description, e.source = $source,
-	     e.category = $category, e.confidence = $confidence, e.rank = $rank,
-	     e.created_by = $created_by, e.source_uri = $source_uri,
-	     e.valid_from = $valid_from, e.valid_to = $valid_to,
-	     e.provenance = $provenance, e.aliases = $aliases, e.merge_count = $merge_count`,
+		 SET e.type = $type, e.description = $description, e.source = $source,
+		     e.category = $category, e.confidence = $confidence, e.rank = $rank,
+		     e.created_by = $created_by,
+		     e.source_uri = CASE WHEN $source_uri <> '' THEN $source_uri ELSE e.source_uri END,
+		     e.valid_from = $valid_from, e.valid_to = $valid_to,
+		     e.provenance = CASE WHEN $provenance <> '' THEN $provenance ELSE e.provenance END,
+		     e.aliases = CASE WHEN $aliases <> 'null' AND $aliases <> '[]' THEN $aliases ELSE e.aliases END,
+		     e.merge_count = $merge_count`,
 		props,
 		neo4j.EagerResultTransformer,
 	)
@@ -857,9 +860,12 @@ func (s *GraphStore) BulkUpsertNodes(nodes []model.Node) (int, error) {
 			 MERGE (e:Entity {id: row.id, group_id: row.group_id})
 			 SET e.type = row.type, e.description = row.description, e.source = row.source,
 			     e.category = row.category, e.confidence = row.confidence, e.rank = row.rank,
-			     e.created_by = row.created_by, e.source_uri = row.source_uri,
+			     e.created_by = row.created_by,
+			     e.source_uri = CASE WHEN row.source_uri <> '' THEN row.source_uri ELSE e.source_uri END,
 			     e.valid_from = row.valid_from, e.valid_to = row.valid_to,
-			     e.provenance = row.provenance, e.aliases = row.aliases, e.merge_count = row.merge_count`,
+			     e.provenance = CASE WHEN row.provenance <> '' THEN row.provenance ELSE e.provenance END,
+			     e.aliases = CASE WHEN row.aliases <> 'null' AND row.aliases <> '[]' THEN row.aliases ELSE e.aliases END,
+			     e.merge_count = row.merge_count`,
 			map[string]any{"rows": data},
 			neo4j.EagerResultTransformer,
 		)

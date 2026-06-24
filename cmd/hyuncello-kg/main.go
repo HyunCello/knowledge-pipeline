@@ -22,14 +22,13 @@ var (
 
 func main() {
 	var (
-		flagJSON        bool
-		flagTopK        int
-		flagDepth       int
-		flagQueryMode   string
-		flagDBPath      string
-		flagExtractMode string
-		flagGleaning        int
-		flagReportAll       bool
+		flagJSON              bool
+		flagTopK              int
+		flagDepth             int
+		flagQueryMode         string
+		flagDBPath            string
+		flagGleaning          int
+		flagReportAll         bool
 		flagReportConcurrency int
 		flagRerank            bool
 		flagMaxTokens         int
@@ -279,7 +278,7 @@ Results are printed as JSON to stdout when --json is set.`,
 	// --- extract ---
 	extractCmd := &cobra.Command{
 		Use:   "extract [text]",
-		Short: "Extract entities from text (GLiNER + Kiwi + MeCab pipeline)",
+		Short: "Extract entities from text using LLM",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := args[0]
@@ -288,14 +287,9 @@ Results are printed as JSON to stdout when --json is set.`,
 				return fmt.Errorf("load config: %w", err)
 			}
 
-			method := flagExtractMode
-			if method == "" {
-				method = "pipeline"
-			}
-
 			var result *extract.ExtractResult
-			// Only LLM extraction is supported now (legacy NER pipeline removed)
-			ext := extract.NewLLMExtractor(cfg.Embedding.APIBase, cfg.Embedding.Model, cfg.Embedding.APIKey)
+			// LLM extraction (legacy NER pipeline removed)
+			ext := extract.NewLLMExtractor(cfg.LLM.APIBase, cfg.LLM.Model, cfg.LLM.APIKey)
 			if flagGleaning > 0 {
 				n := flagGleaning
 				if n > 3 {
@@ -323,8 +317,7 @@ Results are printed as JSON to stdout when --json is set.`,
 		},
 	}
 	extractCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
-	extractCmd.Flags().StringVar(&flagExtractMode, "mode", "pipeline", "Extraction mode: pipeline|mecab|llm")
-	extractCmd.Flags().IntVar(&flagGleaning, "gleaning", 0, "Max gleaning iterations for extraction (0=disabled, max 3)")
+	extractCmd.Flags().IntVar(&flagGleaning, "gleaning", 0, "Max gleaning iterations (0=disabled, max 3)")
 
 	// --- insert ---
 	var (

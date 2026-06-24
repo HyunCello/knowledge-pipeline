@@ -127,3 +127,4 @@ neo4j:
   uri: "bolt://localhost:7687"
   username: "neo4j"
   password: ""
+raw_dir: "~/.hermes/plugins/hyuncello_kg/workspace/raw"

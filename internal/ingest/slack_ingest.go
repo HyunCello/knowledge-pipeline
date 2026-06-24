@@ -47,6 +47,7 @@ type SlackIngester struct {
 	dryRun      bool
 	incremental bool // if true, only fetch messages newer than last watermark
 	graphStore  store.GraphStore
+	rawStore    *RawStore // if set, saves/loads raw data to/from disk
 }
 
 // NewSlackIngester creates a new SlackIngester.
@@ -63,6 +64,302 @@ func NewSlackIngester(apiToken string, channelIDs []string, limit int, dryRun bo
 func (si *SlackIngester) SetIncremental(gs store.GraphStore) {
 	si.incremental = true
 	si.graphStore = gs
+}
+
+// SetRawStore enables raw data caching.
+func (si *SlackIngester) SetRawStore(rs *RawStore) {
+	si.rawStore = rs
+}
+
+// FetchOnly fetches data from Slack API and saves to RawStore.
+// No extraction, no DB writes. Returns the raw data.
+func (si *SlackIngester) FetchOnly(ctx context.Context) (*SlackRawData, error) {
+	// 1. AuthTest
+	authResp, err := si.client.AuthTest(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("slack auth test: %w", err)
+	}
+	log.Printf("[slack] FetchOnly: authenticated as %s in %s", authResp.User, authResp.Team)
+
+	// 2. GetChannels
+	allChannels, err := si.client.GetChannels(ctx, "public_channel,private_channel,im,mpim", 0)
+	if err != nil {
+		return nil, fmt.Errorf("fetch channels: %w", err)
+	}
+	channels := si.filterChannels(allChannels)
+	log.Printf("[slack] FetchOnly: %d channels (from %d total)", len(channels), len(allChannels))
+
+	// 3. GetUsersList
+	users, err := si.client.GetUsersList(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("fetch users: %w", err)
+	}
+	userCache := make(map[string]SlackUser)
+	for _, u := range users {
+		if !u.Deleted {
+			userCache[u.ID] = u
+		}
+	}
+	log.Printf("[slack] FetchOnly: %d users cached", len(userCache))
+
+	// 4. Per-channel message fetch (parallel, 5 workers)
+	const numWorkers = 5
+	type chResult struct {
+		msgs SlackChannelMsgs
+		err  error
+	}
+	results := make(chan chResult, len(channels))
+	chChan := make(chan SlackChannel, len(channels))
+	for _, ch := range channels {
+		chChan <- ch
+	}
+	close(chChan)
+
+	var wg sync.WaitGroup
+	for w := 0; w < numWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ch := range chChan {
+				// Resolve DM name
+				channelName := ch.Name
+				if ch.IsIM && channelName == "" {
+					if otherUser, ok := userCache[ch.User]; ok {
+						dn := otherUser.RealName
+						if dn == "" {
+							dn = otherUser.Name
+						}
+						channelName = "dm-" + dn
+					} else {
+						channelName = "dm-" + ch.ID
+					}
+				}
+				if ch.IsMPIM && channelName == "" {
+					channelName = "mpim-" + ch.ID
+				}
+
+				msgs, err := si.client.GetAllChannelHistory(ctx, ch.ID, si.limit, "")
+				if err != nil {
+					log.Printf("[slack] FetchOnly: error fetching %s: %v", channelName, err)
+					results <- chResult{err: err}
+					continue
+				}
+
+				// Fetch thread replies
+				var allMsgs []SlackMessage
+				for _, msg := range msgs {
+					if shouldSkipMessage(msg) {
+						continue
+					}
+					allMsgs = append(allMsgs, msg)
+					if msg.ThreadTS != "" && msg.TS != msg.ThreadTS && msg.SubType != "bot_message" {
+						replies, err := si.client.GetThreadReplies(ctx, ch.ID, msg.ThreadTS)
+						if err == nil {
+							for _, r := range replies {
+								if !shouldSkipMessage(r) {
+									allMsgs = append(allMsgs, r)
+								}
+							}
+						}
+					}
+				}
+
+				// Dedupe by TS
+				msgMap := make(map[string]SlackMessage)
+				for _, m := range allMsgs {
+					msgMap[m.TS] = m
+				}
+				var deduped []SlackMessage
+				for _, m := range msgMap {
+					deduped = append(deduped, m)
+				}
+				sort.Slice(deduped, func(i, j int) bool {
+					return deduped[i].TS < deduped[j].TS
+				})
+
+				log.Printf("[slack] FetchOnly: %s → %d messages", channelName, len(deduped))
+				results <- chResult{msgs: SlackChannelMsgs{
+					ChannelID:   ch.ID,
+					ChannelName: channelName,
+					Messages:    deduped,
+				}}
+			}
+		}()
+	}
+
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	var channelMsgs []SlackChannelMsgs
+	for cr := range results {
+		if cr.err == nil {
+			channelMsgs = append(channelMsgs, cr.msgs)
+		}
+	}
+
+	rawData := &SlackRawData{
+		FetchedAt:   time.Now().Format(time.RFC3339),
+		Channels:    channels,
+		Users:       users,
+		ChannelMsgs: channelMsgs,
+	}
+
+	// Save to RawStore
+	if si.rawStore != nil {
+		path, err := si.rawStore.SaveSource("slack", rawData)
+		if err != nil {
+			log.Printf("[slack] FetchOnly: warning: save raw failed: %v", err)
+		} else {
+			log.Printf("[slack] FetchOnly: saved raw data to %s", path)
+		}
+	}
+
+	totalMsgs := 0
+	for _, cm := range channelMsgs {
+		totalMsgs += len(cm.Messages)
+	}
+	log.Printf("[slack] FetchOnly: done — %d channels, %d users, %d messages",
+		len(channels), len(userCache), totalMsgs)
+
+	return rawData, nil
+}
+
+// IngestFromRaw processes raw Slack data through the extraction pipeline.
+// No API calls — uses cached raw data.
+func (si *SlackIngester) IngestFromRaw(ctx context.Context, pipeline *IngestPipeline, rawData *SlackRawData) (*SlackIngestResult, error) {
+	result := &SlackIngestResult{}
+
+	// Build user cache
+	userCache := make(map[string]SlackUser)
+	for _, u := range rawData.Users {
+		if !u.Deleted {
+			userCache[u.ID] = u
+		}
+	}
+	result.UsersFetched = len(userCache)
+	result.ChannelsFetched = len(rawData.Channels)
+
+	// Process each channel's messages
+	var structNodes []model.Node
+	var structEdges []model.Edge
+	var sourceDocs []chunk.SourceDoc
+	userNodesSeen := make(map[string]bool)
+	totalMessages := 0
+	totalConversations := 0
+
+	for _, cm := range rawData.ChannelMsgs {
+		// Find channel struct
+		var ch SlackChannel
+		for _, c := range rawData.Channels {
+			if c.ID == cm.ChannelID {
+				ch = c
+				break
+			}
+		}
+		ch.Name = cm.ChannelName
+
+		// Channel node
+		channelNode := MapSlackChannelToNode(ch)
+		structNodes = append(structNodes, channelNode)
+		channelNodeID := channelNode.NodeID
+
+		// User nodes
+		for _, msg := range cm.Messages {
+			userID := msg.User
+			if userID == "" || userNodesSeen[userID] {
+				continue
+			}
+			userNodesSeen[userID] = true
+			if user, ok := userCache[userID]; ok {
+				structNodes = append(structNodes, MapSlackUserToNode(user))
+			}
+		}
+
+		// Conversation windows
+		windows := buildConversationWindows(cm.Messages, cm.ChannelID)
+		totalConversations += len(windows)
+		totalMessages += len(cm.Messages)
+
+		for winIdx, win := range windows {
+			convNode := MapSlackConversationToNode(win, ch, cm.ChannelName, winIdx)
+			structNodes = append(structNodes, convNode)
+			convEdges := BuildSlackConversationEdges(win, ch, channelNodeID, userCache)
+			structEdges = append(structEdges, convEdges...)
+
+			// Build source doc
+			var sb strings.Builder
+			sb.WriteString(fmt.Sprintf("[채널: %s] ", cm.ChannelName))
+			for i, msg := range win {
+				if i > 0 {
+					sb.WriteString("\n")
+				}
+				authorName := ""
+				if user, ok := userCache[msg.User]; ok {
+					authorName = user.RealName
+					if authorName == "" {
+						authorName = user.Name
+					}
+				}
+				if authorName == "" {
+					authorName = msg.User
+				}
+				sb.WriteString(fmt.Sprintf("[%s] %s", authorName, msg.Text))
+			}
+
+			sourceURI := fmt.Sprintf("slack://conversation/%s/%s", cm.ChannelID, win[0].TS)
+			sourceDocs = append(sourceDocs, chunk.SourceDoc{
+				ID:        convNode.NodeID,
+				Content:   sb.String(),
+				Timestamp: win[0].TS,
+				Meta: map[string]string{
+					"channel":    cm.ChannelName,
+					"source_uri": sourceURI,
+				},
+			})
+		}
+	}
+
+	result.MessagesFetched = totalMessages
+	log.Printf("[slack] IngestFromRaw: %d messages → %d conversations, %d structured nodes, %d edges, %d source docs",
+		totalMessages, totalConversations, len(structNodes), len(structEdges), len(sourceDocs))
+
+	// Dry-run check
+	if si.dryRun {
+		log.Printf("[slack] IngestFromRaw: dry-run mode, skipping DB writes")
+		result.NodesUpserted = len(structNodes)
+		result.EdgesUpserted = len(structEdges)
+		return result, nil
+	}
+
+	// Upsert structured metadata
+	nodesUpserted, edgesUpserted, err := pipeline.UpsertStructuredNodes(ctx, structNodes, structEdges)
+	if err != nil {
+		log.Printf("[slack] IngestFromRaw: error upserting structured nodes: %v", err)
+	}
+	result.NodesUpserted = nodesUpserted
+	result.EdgesUpserted = edgesUpserted
+	log.Printf("[slack] IngestFromRaw: upserted %d structured nodes, %d edges", nodesUpserted, edgesUpserted)
+
+	// Chunk → VDB + NER/LLM pipeline
+	if len(sourceDocs) > 0 && pipeline.Chunk != nil {
+		chunks, err := pipeline.Chunk.Chunk(ctx, "slack", sourceDocs)
+		if err != nil {
+			log.Printf("[slack] IngestFromRaw: error chunking: %v", err)
+		} else if len(chunks) > 0 {
+			vdbCount, nerNodes, nerEdges, err := pipeline.ProcessChunks(ctx, chunks)
+			if err != nil {
+				log.Printf("[slack] IngestFromRaw: error in chunk pipeline: %v", err)
+			}
+			log.Printf("[slack] IngestFromRaw: chunk pipeline: %d VDB, %d NER nodes, %d NER edges",
+				vdbCount, nerNodes, nerEdges)
+			result.NodesUpserted += nerNodes
+			result.EdgesUpserted += nerEdges
+		}
+	}
+
+	return result, nil
 }
 
 // Ingest runs the full Slack → KG+VDB pipeline.

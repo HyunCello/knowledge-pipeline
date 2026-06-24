@@ -59,6 +59,8 @@ func newIngestCmd() *cobra.Command {
 		flagFeed        string
 		flagOPML        string
 		flagDevblog     string
+		flagFetchOnly   bool
+		flagFromRaw     string
 	)
 
 	cmd := &cobra.Command{
@@ -102,7 +104,7 @@ func newIngestCmd() *cobra.Command {
 				return ingestNotion(cmd.Context(), flagDatabase, flagDryRun, flagLimit, flagDBPath, flagIncremental)
 			case "slack":
 				channelIDs := parseCommaList(flagChannel)
-				return ingestSlack(cmd.Context(), channelIDs, flagDryRun, flagLimit, flagDBPath, flagIncremental)
+				return ingestSlack(cmd.Context(), channelIDs, flagDryRun, flagLimit, flagDBPath, flagIncremental, flagFetchOnly, flagFromRaw)
 			case "kakao":
 				chatIDs := parseCommaList(flagChannel)
 				return ingestKakao(cmd.Context(), chatIDs, flagDryRun, flagLimit, flagDBPath, flagIncremental)
@@ -127,6 +129,8 @@ func newIngestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&flagFeed, "feed", "", "RSS feed URLs (comma-separated)")
 	cmd.Flags().StringVar(&flagOPML, "opml", "", "OPML URL to fetch RSS feed URLs from (e.g. engineering-blogs OPML)")
 	cmd.Flags().StringVar(&flagDevblog, "devblog-yaml", "", "awesome-devblog YAML URL to fetch RSS feed URLs from")
+	cmd.Flags().BoolVar(&flagFetchOnly, "fetch-only", false, "Fetch raw data and save to disk, no extraction/DB writes")
+	cmd.Flags().StringVar(&flagFromRaw, "from-raw", "", "Ingest from saved raw data (timestamp or 'latest', no API calls)")
 
 	return cmd
 }
@@ -303,8 +307,102 @@ func printIngestResult(r *ingest.IngestResult) {
 	fmt.Printf("  Edges upserted:  %d\n", r.EdgesUpserted)
 }
 
-func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit int, dbPath string, incremental bool) error {
-	// Read API token from env
+func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit int, dbPath string, incremental bool, fetchOnly bool, fromRaw string) error {
+	// Load config for RawDir
+	cfg, err := config.Load("")
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	rawStore := ingest.NewRawStore(cfg.RawDir)
+
+	// ── Mode: from-raw ──
+	if fromRaw != "" {
+		fmt.Printf("Ingest source: slack (from raw: %s)\n", fromRaw)
+
+		var rawData ingest.SlackRawData
+		if fromRaw == "latest" {
+			if err := rawStore.LoadSourceInto("slack", "", &rawData); err != nil {
+				return fmt.Errorf("load raw slack: %w", err)
+			}
+		} else {
+			if err := rawStore.LoadSourceInto("slack", fromRaw, &rawData); err != nil {
+				return fmt.Errorf("load raw slack: %w", err)
+			}
+		}
+
+		fmt.Printf("  fetched_at: %s\n", rawData.FetchedAt)
+		fmt.Printf("  channels:   %d\n", len(rawData.Channels))
+		totalMsgs := 0
+		for _, cm := range rawData.ChannelMsgs {
+			totalMsgs += len(cm.Messages)
+		}
+		fmt.Printf("  messages:   %d\n", totalMsgs)
+		fmt.Printf("  dry-run:    %v\n", dryRun)
+		fmt.Println()
+
+		ingester := ingest.NewSlackIngester("", channelIDs, limit, dryRun)
+
+		if dryRun {
+			result, err := ingester.IngestFromRaw(ctx, nil, &rawData)
+			if err != nil {
+				return fmt.Errorf("slack ingest from raw: %w", err)
+			}
+			printSlackIngestResult(result)
+			return nil
+		}
+
+		pipeline, cleanup, err := newPipeline(dbPath, chunk.NewSlackChunker())
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		result, err := ingester.IngestFromRaw(ctx, pipeline, &rawData)
+		if err != nil {
+			return fmt.Errorf("slack ingest from raw: %w", err)
+		}
+		printSlackIngestResult(result)
+		return nil
+	}
+
+	// ── Mode: fetch-only ──
+	if fetchOnly {
+		apiToken := os.Getenv("SLACK_USER_TOKEN")
+		if apiToken == "" {
+			apiToken = readEnvKeyValue("SLACK_USER_TOKEN")
+		}
+		if apiToken == "" {
+			return fmt.Errorf("SLACK_USER_TOKEN not set")
+		}
+
+		ingester := ingest.NewSlackIngester(apiToken, channelIDs, limit, true)
+		ingester.SetRawStore(rawStore)
+
+		fmt.Printf("Fetch-only: slack\n")
+		if len(channelIDs) > 0 {
+			fmt.Printf("  channels: %s\n", strings.Join(channelIDs, ", "))
+		} else {
+			fmt.Printf("  channels: all\n")
+		}
+		fmt.Printf("  limit:    %d\n", limit)
+		fmt.Println()
+
+		rawData, err := ingester.FetchOnly(ctx)
+		if err != nil {
+			return fmt.Errorf("slack fetch: %w", err)
+		}
+		fmt.Printf("\nFetch complete:\n")
+		fmt.Printf("  channels:  %d\n", len(rawData.Channels))
+		fmt.Printf("  users:     %d\n", len(rawData.Users))
+		totalMsgs := 0
+		for _, cm := range rawData.ChannelMsgs {
+			totalMsgs += len(cm.Messages)
+		}
+		fmt.Printf("  messages:  %d\n", totalMsgs)
+		return nil
+	}
+
+	// ── Mode: full (fetch + extract) ──
 	apiToken := os.Getenv("SLACK_USER_TOKEN")
 	if apiToken == "" {
 		apiToken = readEnvKeyValue("SLACK_USER_TOKEN")
@@ -314,6 +412,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 	}
 
 	ingester := ingest.NewSlackIngester(apiToken, channelIDs, limit, dryRun)
+	ingester.SetRawStore(rawStore)
 
 	// For incremental mode, open GraphStore early to enable watermark tracking
 	if incremental && !dryRun {

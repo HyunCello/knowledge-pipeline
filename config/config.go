@@ -10,6 +10,7 @@ import (
 // Config holds all application configuration.
 type Config struct {
 	DBPath       string       `yaml:"db_path"`
+	RawDir       string       `yaml:"raw_dir"`
 	Embedding    EmbeddingCfg `yaml:"embedding"`
 	LLM          LLMCfg       `yaml:"llm"`
 	Server       ServerCfg    `yaml:"server"`
@@ -63,6 +64,7 @@ const (
 	DefaultNERGlinerURL  = "http://localhost:9999"
 	DefaultNERKiwiURL    = "http://localhost:9998"
 	DefaultTemplatesDir  = "~/.hermes/plugins/hyuncello_kg/templates"
+	DefaultRawDir        = "~/.hermes/plugins/hyuncello_kg/workspace/raw"
 )
 
 // Load reads configuration from YAML file and environment variables.
@@ -70,6 +72,7 @@ const (
 func Load(path string) (*Config, error) {
 	cfg := &Config{
 		DBPath: expandHome(DefaultDBRelPath),
+		RawDir: expandHome(DefaultRawDir),
 		Embedding: EmbeddingCfg{
 			APIBase:   DefaultEmbedAPI,
 			Model:     DefaultEmbedModel,

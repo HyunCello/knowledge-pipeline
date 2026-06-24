@@ -2,10 +2,10 @@
 
 Hermes Agent용 개인 지식 그래프 MemoryProvider.
 
-대화에서 자동으로 엔티티를 추출해 KG(지식 그래프)와 VDB(벡터 DB)에 동시 적재하고,  
+대화에서 자동으로 엔티티+관계를 추출해 KG(지식 그래프)와 VDB(벡터 DB)에 동시 적재하고,
 3-way 병렬 검색(graph + keyword + vector) → RRF 병합으로 질의하는 파이프라인.
 
-Go 코어 + Python NER 서버 + Python provider 래퍼 구조.
+Go 코어 + Python provider 래퍼 구조. 추출은 LLM(LightRAG 단일 패스) 기반, 저장은 Neo4j(주) + DuckDB(fallback).
 
 ---
 
@@ -17,7 +17,7 @@ Go 코어 + Python NER 서버 + Python provider 래퍼 구조.
 │                                                                 │
 │  on_turn_start ──→ provider.prefetch(query)                    │
 │  tool_call     ──→ kg_search / kg_insert / kg_factcheck         │
-│  on_session_end──→ provider.alembic(user, assistant)           │
+│  on_turn_end   ──→ provider.sync_turn(user, assistant)         │
 └──────────┬──────────────────────────────────────────────────────┘
            │ subprocess (Go binary)
            ▼
@@ -25,35 +25,25 @@ Go 코어 + Python NER 서버 + Python provider 래퍼 구조.
 │                     hyuncello-kg (Go)                            │
 │                                                                  │
 │  ┌─ Ingest Pipeline ──────────────────────────────────────────┐ │
-│  │  Source (Slack/Linear/Notion)                               │ │
-│  │       → SourceChunker.Chunk() → []Chunk                     │ │
+│  │  Source (Slack/Linear/Notion/RSS/Kakao)                    │ │
+│  │       → SourceChunker.Chunk() → []Chunk                    │ │
 │  │       → ProcessChunks (2 goroutine 병렬):                  │ │
-│  │           ├─ [VDB] embed batch → DuckDB vdb upsert         │ │
-│  │           └─ [KG]  NER extract → Node/Edge upsert           │ │
+│  │           ├─ [VDB] embed batch → Neo4j/DuckDB vdb upsert   │ │
+│  │           └─ [KG]  LLM extract → Node/Edge upsert          │ │
 │  └────────────────────────────────────────────────────────────┘ │
 │                                                                  │
 │  ┌─ Query Pipeline ───────────────────────────────────────────┐ │
-│  │  3 goroutine 병렬:                                         │ │
-│  │      GraphSearch    VectorSearch    KeywordSearch            │ │
-│  │         ↓               ↓               ↓                  │ │
+│  │  4 goroutine 병렬:                                         │ │
+│  │      GraphSearch    VectorSearch    KeywordSearch  Community│ │
+│  │      (fulltext BM25) (cosine sim)   (fulltext BM25)        │ │
+│  │         ↓               ↓               ↓            ↓     │ │
 │  │      RRF Merge (k=60, weight: graph=0.4/vec=0.4/kw=0.2)  │ │
 │  │         ↓                                                    │ │
 │  │      top-K 결과 반환                                         │ │
 │  └────────────────────────────────────────────────────────────┘ │
 │                                                                  │
-│  Storage: DuckDB (nodes / edges / vdb 테이블)                   │
-└──────────────────────────────────────────────────────────────────┘
-
-┌──────────────────────────────────────────────────────────────────┐
-│               NER Servers (Python, 독립 프로세스)                │
-│                                                                  │
-│  Tier 1: GLiNER (:9999) — Zero-shot NER (레이블 유연)          │
-│  Tier 2: Kiwi   (:9998) — 한국어 형태소 분석 (NNP/NNG/SL)     │
-│  Tier 3: MeCab  (:9997) — MeCab POS 태깅 (NNP/NNG/SL 화이트리스트) │
-│          ↳ 서버 불가 시 Tier 4 heuristic 폴백 (한국어 3글자+, 영어 대문자) │
-│                                                                  │
-│  병합: 상위 티어 우선, 하위는 미검출 엔티티만 보강              │
-│  유휴 자동 종료 (IdleWatcher, 기본 600초)                        │
+│  Storage: Neo4j 5 (primary) / DuckDB (fallback)                 │
+│           config.yaml의 neo4j.uri 설정 여부로 자동 분기          │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -64,7 +54,7 @@ Go 코어 + Python NER 서버 + Python provider 래퍼 구조.
 ### Ingest (적재)
 
 ```
-Slack/Linear/Notion API
+Slack/Linear/Notion/RSS/Kakao API
        ↓ fetch
    SourceDoc[]
        ↓ SourceChunker.Chunk()
@@ -73,10 +63,10 @@ Slack/Linear/Notion API
    ┌─────────────────┬──────────────────────┐
    │   VDB 경로       │    KG 경로            │
    │                  │                      │
-   │ embed batch(16)  │ NER worker pool(4)   │
+   │ embed batch(16)  │ LLM worker pool(8)   │
    │      ↓           │      ↓               │
-   │ DuckDB vdb       │ PipelineExtractor    │
-   │   upsert         │  (GLiNER→Kiwi→MeCab) │
+   │ Neo4j/DuckDB     │ LLMExtractor         │
+   │   vdb upsert     │  (LightRAG 단일 패스) │
    │                  │      ↓               │
    │                  │ Node/Edge upsert     │
    └─────────────────┴──────────────────────┘
@@ -84,27 +74,30 @@ Slack/Linear/Notion API
 
 - **구조화 메타데이터** (채널, 사용자, 프로젝트 등)는 청킹 없이 `UpsertStructuredNodes`로 직접 삽입
 - **Notion**은 메타데이터만 KG 적재, 본문 추출 안 함
+- **KG 경로**: chunk당 LLM 1회 호출로 엔티티+관계 동시 추출 (LightRAG 스타일)
 
 ### Query (검색)
 
 ```
 query 텍스트
        ↓
-3 goroutine 병렬:
-  ┌──────────────┬──────────────┬──────────────┐
-  │ GraphSearch  │ VectorSearch │ KeywordSearch│
-  │ nodes LIKE   │ cosine sim   │ vdb LIKE     │
-  │ → 1-hop edge │ (embedding)  │ (텍스트)     │
-  └──────┬───────┴──────┬───────┴──────┬───────┘
-         ↓              ↓              ↓
+4 goroutine 병렬:
+  ┌──────────────┬──────────────┬──────────────┬────────────┐
+  │ GraphSearch  │ VectorSearch │ KeywordSearch│ Community  │
+  │ fulltext     │ cosine sim   │ fulltext    │ fulltext   │
+  │ → 1/2-hop    │ (embedding)  │ (chunk)     │ (entity)   │
+  └──────┬───────┴──────┬───────┴──────┬───────┴─────┬──────┘
+         ↓              ↓              ↓             ↓
        RRF Merge (k=60)
               ↓
          top-K 결과
 ```
 
-- **GraphSearch**: `nodeDescCache`로 N+1 쿼리 방지
+- **GraphSearch**: Neo4j fulltext(`entity_fts`) → Lucene BM25 score → 1-hop/2-hop edge 순회
+- **KeywordSearch**: Neo4j fulltext(`chunk_fts`) → Lucene BM25 score
 - **RRF 가중치**: graph=0.4, vector=0.4, keyword=0.2
-- **PipelineMode**: `all`(기본) | `graph` | `vector` | `keyword`
+- **PipelineMode**: `all`(기본) | `graph` | `vector` | `keyword` | `community`
+- **DuckDB fallback**: fulltext 인덱스가 없으므로 Go BM25 fallback 사용 (Score=0일 때)
 
 ---
 
@@ -114,28 +107,43 @@ query 텍스트
 hyuncello-kg <command> [flags]
 
 # 검색
-hyuncello-kg query "로봇축구" --json --top-k 5 --mode all
+hyuncello-kg query "로봇축구" --json --top-k 5 --mode all --depth 2
 
 # 노드 조회 (UUID 또는 description 이름)
 hyuncello-kg get-node "김유현" --json
-hyuncello-kg get-node "93cea624-..." --json
+hyuncello-kg get-node "93cea624-...-..." --json
 
-# 1-hop 그래프 순회 (UUID 또는 description)
-hyuncello-kg hop "천영훈" --json --top-k 10
+# 1-hop / 2-hop 그래프 순회 (UUID 또는 description)
+hyuncello-kg hop "천영훈" --json --top-k 10 --depth 2
 
 # 수동 삽입
 hyuncello-kg insert "Nimbro" --type organization --source hermes
+hyuncello-kg insert "Alice" --type project --rel-source "Alice" --rel-target "김유현" --rel-type "member_of"
 
 # 외부 소스 적재
 hyuncello-kg ingest --source slack --channel C01234567 --limit 100
 hyuncello-kg ingest --source linear --team SW2
 hyuncello-kg ingest --source notion
+hyuncello-kg ingest --source rss
 
-# NER 독립 추출
-hyuncello-kg extract "에이로봇은 로봇 플랫폼이다" --mode pipeline --json
+# LLM 추출 (엔티티만)
+hyuncello-kg extract "에이로봇은 로봇 플랫폼이다" --json --gleaning 1
 
-# NER → KG upsert (풀 파이프라인)
+# LLM 추출 → KG upsert (엔티티+관계, LightRAG 단일 패스)
 hyuncello-kg alembic "에이로봇은 로봇 플랫폼이다" --json
+
+# DuckDB → Neo4j 마이그레이션
+hyuncello-kg migrate --batch-size 500
+hyuncello-kg migrate --dry-run
+
+# 커뮤니티 감지 / 조회 / 리포트
+hyuncello-kg community detect
+hyuncello-kg community list
+hyuncello-kg community show 3
+hyuncello-kg community report --all --concurrency 4
+
+# MCP 서버 (stdio)
+hyuncello-kg mcp
 
 # 통계
 hyuncello-kg stats --json
@@ -154,25 +162,22 @@ hyuncello-kg version
 
 ---
 
-## 3-Tier NER 파이프라인
+## LLM 추출 (LightRAG 단일 패스)
 
-| Tier | 엔진 | 포트 | 방식 | 특징 |
-|------|------|------|------|------|
-| 1 | GLiNER | :9999 | Zero-shot NER | 레이블=person/org/tech/concept, threshold=0.5 |
-| 2 | Kiwi | :9998 | 한국어 형태소 | kiwipiepy, NNP/NNG/SL 추출 |
-| 3 | MeCab | :9997 | MeCab POS 태깅 | 화이트리스트 NNP/NNG/SL만 통과 |
-| 4 | Heuristic | — | 정규식 폴백 | MeCab 서버 불가 시. 한국어 3글자+, 영어 대문자 단어 |
+이전 3-Tier NER(GLiNER→Kiwi→MeCab) 파이프라인은 제거되었다. 현재는 LLM 기반 단일 패스 추출을 사용한다.
 
-**MeCab 화이트리스트**: NNP(고유명사), NNG(일반명사), SL(외래어)만 허용.  
-NR(수사), NNBC(의존명사), VV(동사) 등 노이즈 태그 원천 차단.
+- **엔진**: GLM-5.2-Instant (OpenAI 호환 `/v1/chat/completions`)
+- **방식**: chunk당 LLM 1회 호출로 엔티티+관계 동시 추출 (LightRAG 스타일)
+- **출력**: JSON (`entities` 배열 + `relations` 배열)
+- **Gleaning**: `--gleaning` 플래그로 반복 추출(최대 3회) → 새 결과만 머지
+- **엔티티 타입**: person, organization, location, event, concept, method, content, artifact, other
+- **다국어**: 입력 텍스트와 동일한 언어로 description 작성
 
-**Heuristic Korean run**: 최소 3글자. 2글자(로봇, 축구 등)는 MeCab이 담당.
+**삭제된 파일** (legacy NER):
+- `internal/extract/gliner.go`, `kiwi.go`, `mecab.go`, `pipeline.go`, `relation_extract.go`, `dual.go`
+- 관련 테스트 6개 (gliner/kiwi/mecab/pipeline/dual/phase4)
 
-**병합 전략**:
-- 상위 티어가 추출한 엔티티가 항상 우선
-- 하위 티어는 상위와 이름이 겹치지 않는 엔티티만 보강
-- 한국어 조사 후위 제거 (은/는/이/가/을/를/도/에/로)
-- 하위 짧은 이름이 상위 긴 이름의 부분문자열이면 흡수 (예: "에이" → "에이로봇"에 흡수)
+**`ner/` 디렉토리**: 코드에는 남아있지만 더 이상 사용하지 않는다 (legacy).
 
 ---
 
@@ -186,10 +191,16 @@ NR(수사), NNBC(의존명사), VV(동사) 등 노이즈 태그 원천 차단.
 | `kg_search(query, top_k)` | `query --json --top-k` 호출 |
 | `kg_insert(name, ...)` | `insert --json --type --source hermes` 호출 |
 | `kg_factcheck(name)` | `get-node --json` + `hop --json --top-k 10` 조합 |
-| `alembic(user, assistant)` | 매 턴 종료 시 NER 추출 → KG upsert (비동기, `auto_sync` 설정) |
+| `sync_turn(user, assistant)` | 매 턴 종료 시 `alembic` 명령어 호출 → LLM 추출 → KG upsert (비동기, `auto_sync` 설정) |
 | `system_prompt_block()` | `stats --json` → KG 로드 상태를 시스템 프롬프트에 주입 |
 
 Go 바이너리를 subprocess로 호출 (`_go_call`), 타임아웃 30초.
+
+- `sync_turn`: 매 턴 종료 시 대화 내용에서 엔티티/관계 추출 → KG upsert (Go `alembic` 명령어, 내부적으로 LLMExtractor 사용)
+- `prefetch`: 대화 시작 시 KG 검색 결과 비동기 prefetch
+- `kg_search`/`kg_insert`/`kg_factcheck`: Go 바이너리 subprocess 호출
+
+Python 3.10+ 호환 (`Optional[X]` 사용, `X | None` 불가).
 
 ---
 
@@ -198,12 +209,15 @@ Go 바이너리를 subprocess로 호출 (`_go_call`), 타임아웃 30초.
 ```
 hyuncello_kg/
 ├── cmd/hyuncello-kg/          # CLI 진입점 (cobra)
-│   ├── main.go                #   서브커맨드 정의 + newPipeline 헬퍼
+│   ├── main.go                #   서브커맨드 정의 (query/get-node/hop/insert/extract/alembic/stats/version/community/mcp/migrate)
 │   ├── ingest.go              #   ingest 서브커맨드
-│   ├── main_test.go           #   단위 테스트
-│   ├── phase3_tdd_test.go     #   reindex 삭제 검증 (5개)
-│   ├── phase5_tdd_test.go     #   E2E 통합 테스트 (5개)
-│   └── phase6_tdd_test.go     #   get-node/hop TDD (5개)
+│   ├── stores.go             #   스토어 초기화 (Neo4j 우선, DuckDB fallback)
+│   ├── migrate.go            #   DuckDB → Neo4j 마이그레이션 도구
+│   ├── mcp.go                #   MCP 서버 (mark3labs/mcp-go v0.55.0)
+│   ├── main_test.go          #   단위 테스트
+│   ├── phase3_tdd_test.go    #   reindex 삭제 검증
+│   ├── phase5_tdd_test.go    #   E2E 통합 테스트
+│   └── phase6_tdd_test.go    #   get-node/hop TDD
 │
 ├── internal/
 │   ├── model/                 # 도메인 모델
@@ -212,55 +226,71 @@ hyuncello_kg/
 │   │   ├── chunk.go           #   Chunk (source_uri, content, doc_id, ...)
 │   │   └── result.go          #   SearchResult, QueryResult, HopResult
 │   │
-│   ├── store/                 # 스토리지 계층
+│   ├── store/                 # 스토리지 계층 (Neo4j 주 + DuckDB fallback)
 │   │   ├── graph_store.go     #   GraphStore 인터페이스
-│   │   ├── vector_store.go   #   VectorStore 인터페이스
-│   │   ├── duckdb_graph.go   #   DuckDB 구현: GetNode, ResolveNodeID, Search1Hop, ...
-│   │   └── duckdb_vector.go  #   DuckDB 구현: Search, Upsert, Embed, ...
+│   │   ├── vector_store.go    #   VectorStore 인터페이스
+│   │   ├── search_store.go    #   SearchStore 인터페이스 (검색 추상화)
+│   │   ├── neo4j_graph.go     #   Neo4j 구현 (Entity/RELATES_TO/Chunk/Community)
+│   │   ├── neo4j_vector.go   #   Neo4j 구현 (HNSW vector index, 1024dim)
+│   │   ├── neo4j_search.go   #   Neo4j fulltext 검색 (Lucene BM25)
+│   │   ├── duckdb_graph.go    #   DuckDB 구현 (fallback)
+│   │   ├── duckdb_vector.go  #   DuckDB 구현 (fallback)
+│   │   └── duckdb_search.go  #   DuckDB LIKE 검색 + Go BM25 fallback
 │   │
 │   ├── ingest/                # 소스 적재
 │   │   ├── pipeline.go        #   IngestPipeline (Chunk→KG+VDB 병렬 쓰기)
+│   │   ├── extractor_adapter.go #  extract.Extractor → ingest.Extractor 어댑터
+│   │   ├── template.go        #   YAML 템플릿 시스템
 │   │   ├── slack_ingest.go    #   Slack 메타데이터 직삽입
 │   │   ├── linear_ingest.go   #   Linear 이슈/코멘트 적재
-│   │   ├── notion_ingest.go  #   Notion 페이지 메타데이터 적재
+│   │   ├── notion_ingest.go   #   Notion 페이지 메타데이터 적재
+│   │   ├── rss_ingest.go      #   RSS 피드 적재
+│   │   ├── kakao_ingest.go    #   Kakao 적재
 │   │   ├── *_client.go        #   API 클라이언트
 │   │   └── *_mapper.go        #   SourceDoc→Node/Edge 매핑
 │   │
-│   ├── extract/               # NER 추출
-│   │   ├── pipeline.go        #   PipelineExtractor (3-tier 순차 + 병합)
-│   │   ├── gliner.go          #   Tier 1: GLiNER HTTP 클라이언트
-│   │   ├── kiwi.go            #   Tier 2: Kiwi HTTP 클라이언트
-│   │   ├── mecab.go           #   Tier 3: MeCab HTTP + 화이트리스트 + heuristic 폴백
-│   │   ├── dual.go            #   Tier 간 병합 + 조사 제거 + subsume 필터
-│   │   ├── lazy_start.go      #   NER 서버 lazy 시작
-│   │   └── llm_extract.go     #   LLM 기반 추출 (예비)
+│   ├── extract/               # LLM 추출
+│   │   ├── extractor.go       #   Extractor 인터페이스 + Entity/Relation 타입
+│   │   ├── llm_extract.go     #   LLMExtractor (LightRAG 단일 패스 + gleaning)
+│   │   └── lazy_start.go      #   (legacy) NER 서버 lazy 시작 — 현재 미사용
 │   │
 │   ├── query/                 # 검색
-│   │   ├── pipeline.go        #   QueryPipeline (3-way 병렬)
-│   │   ├── graph_search.go    #   GraphSearch + nodeDescCache
+│   │   ├── pipeline.go        #   QueryPipeline (4-way 병렬: graph+keyword+vector+community)
+│   │   ├── graph_search.go    #   GraphSearch (fulltext → 1-hop/2-hop)
 │   │   ├── vector_search.go   #   VectorSearch (cosine similarity)
-│   │   ├── keyword_search.go  #   KeywordSearch (LIKE)
-│   │   └── rrf.go             #   RRF 병합 (k=60)
+│   │   ├── keyword_search.go  #   KeywordSearch (fulltext BM25 + Go fallback)
+│   │   ├── community.go       #   CommunitySearch + Louvain (Go 메모리)
+│   │   ├── community_report.go #  커뮤니티 LLM 리포트 생성
+│   │   ├── reranker.go        #   LLM 기반 reranker
+│   │   ├── budget.go          #   토큰 예산 관리 (tiktoken)
+│   │   ├── rrf.go             #   RRF 병합 (k=60)
+│   │   └── util.go            #   키워드 추출 등 유틸
 │   │
 │   └── chunk/                 # 청킹
-│       ├── source_chunker.go  #   SourceChunker 인터페이스 + Slack/Linear/Notion 구현
+│       ├── source_chunker.go  #   SourceChunker 인터페이스 + 소스별 구현
 │       ├── chunker.go         #   Chunker 기본 구조
 │       └── chunker_md.go      #   SplitMarkdown (마크다운 분할)
 │
 ├── config/                    # Go 설정 로더
 │   ├── config.go             #   YAML + 환경변수 기반 설정
-│   ├── keywords.yaml         #   Kiwi 사용자사전 (도메인 키워드)
+│   ├── keywords.yaml         #   (legacy) Kiwi 사용자사전
 │   ├── models.yaml           #   LLM/임베딩 모델 설정
 │   ├── pipelines/            #   파이프라인별 설정 (graph/ingest/query)
 │   └── sources/              #   소스별 설정 (slack/linear/notion)
+│
+├── templates/                # YAML 템플릿 (P6)
+│   ├── slack.yaml
+│   ├── linear.yaml
+│   ├── notion.yaml
+│   └── kakao.yaml
 │
 ├── hermes/                   # Hermes MemoryProvider (Python 3.10+)
 │   ├── __init__.py           #   플러그인 진입점
 │   └── provider.py           #   Go 바이너리 subprocess 래핑
 │
-├── ner/                      # NER 서버 (Python 3.11+)
+├── ner/                      # (legacy) NER 서버 (Python 3.11+) — 더 이상 사용 안 함
 │   ├── src/hyuncello_ner/
-│   │   ├── gliner/           #   GLiNER 서버 (InferencePool 멀티프로세스)
+│   │   ├── gliner/           #   GLiNER 서버
 │   │   ├── kiwi.py           #   Kiwi 서버
 │   │   ├── mecab.py          #   MeCab 서버
 │   │   ├── models.py         #   Token/Entity 데이터클래스
@@ -268,18 +298,70 @@ hyuncello_kg/
 │   └── pyproject.toml        #   hyuncello-ner 패키지
 │
 ├── workspace/                # 런타임 데이터 (gitignore)
-│   ├── duckdb_kg.duckdb     #   DuckDB 데이터베이스
+│   ├── duckdb_kg.duckdb     #   DuckDB 데이터베이스 (fallback)
 │   └── config.yaml           #   런타임 설정 오버라이드
 │
 ├── docs/                     # 문서
 ├── plugin.yaml               #   Hermes 플러그인 설정
+├── config.yaml               #   중앙 설정 (neo4j 섹션 포함)
 ├── go.mod                    #   github.com/hyuncello/kg (Go 1.26.4)
 └── .env.example              #   환경변수 템플릿
 ```
 
 ---
 
-## DuckDB 스키마
+## Neo4j 스키마 (primary)
+
+`internal/store/neo4j_graph.go`의 `ensureSchema()` 기준.
+
+### 제약조건 (Constraints)
+
+| 이름 | 대상 | 설명 |
+|------|------|------|
+| `entity_id` | `(e:Entity)` | `e.id` UNIQUE |
+| `chunk_id` | `(c:Chunk)` | `c.chunk_id` UNIQUE |
+| `community_id` | `(c:Community)` | `c.id` UNIQUE |
+| `ingest_state_key` | `(i:IngestState)` | `(i.source, i.resource_id)` UNIQUE |
+
+### 인덱스
+
+| 이름 | 종류 | 대상 | 설명 |
+|------|------|------|------|
+| `entity_fts` | FULLTEXT (Lucene) | `(e:Entity)` | `[e.id, e.description, e.type, e.aliases]` — BM25 score 반환 |
+| `chunk_fts` | FULLTEXT (Lucene) | `(c:Chunk)` | `[c.content]` — BM25 score 반환 |
+| `chunk_embedding` | VECTOR (HNSW) | `(c:Chunk)` | `c.embedding` (1024dim, cosine) |
+
+### 노드 라벨 / 관계 타입
+
+| 라벨/타입 | 속성 | 설명 |
+|-----------|------|------|
+| `:Entity` | id, type, description, source, category, confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count | 엔티티 노드 (DuckDB `nodes`와 동일 스키마) |
+| `:Chunk` | chunk_id, source, source_uri, content, embedding, doc_id, chunk_index, content_hash, seen_token, created_at | VDB 청크 (DuckDB `vdb`와 동일) |
+| `:RELATES_TO` | id, relation, description, weight, source, category, confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, conflict_resolution, competing | 엔티티 간 관계 (DuckDB `edges`와 동일) |
+| `:Community` | id, level, parent_id, node_count, edge_count, modularity, created_at | 커뮤니티 |
+| `:HAS_MEMBER` | — | `(Community)-[:HAS_MEMBER]->(Entity)` |
+| `:CommunityReport` | community_id, title, summary, key_entities, created_at | 커뮤니티 리포트 |
+| `:HAS_REPORT` | — | `(Community)-[:HAS_REPORT]->(CommunityReport)` |
+| `:IngestState` | source, resource_id, watermark, updated_at | 적재 워터마크 |
+
+### Neo4j 설정
+
+- **Docker**: `neo4j-kg` 컨테이너, 포트 7474(HTTP)/7687(Bolt)
+- **heap**: 1GB, **pagecache**: 1GB
+- **config.yaml**:
+  ```yaml
+  neo4j:
+    uri: "bolt://localhost:7687"
+    username: "neo4j"
+    password: ""  # NEO4J_PASSWORD env var에서 읽음
+  ```
+- **동시 쓰기**: Neo4j ACID 트랜잭션으로 멀티 에이전트 동시 쓰기 지원 (DuckDB는 단일 쓰기 잠금이었음)
+
+---
+
+## DuckDB 스키마 (fallback)
+
+`config.yaml`에 `neo4j.uri`가 설정되지 않으면 DuckDB를 사용한다. 스키마는 기존과 동일.
 
 ### nodes
 
@@ -288,10 +370,10 @@ hyuncello_kg/
 | id | VARCHAR (PK) | UUID |
 | type | VARCHAR | person / organization / technology / concept / ... |
 | description | VARCHAR | 엔티티 이름/표현 |
-| source | VARCHAR | 출처 (slack / linear / notion / hermes / mecab / kiwi / gliner) |
+| source | VARCHAR | 출처 (slack / linear / notion / hermes / llm) |
 | category | VARCHAR | 분류 |
 | confidence | FLOAT | 신뢰도 |
-| rank | INTEGER | 랭크 |
+| rank | VARCHAR | 랭크 |
 | created_by | VARCHAR | 생성자 |
 | source_uri | VARCHAR | 원본 URI |
 | valid_from / valid_to | VARCHAR | 유효기간 |
@@ -312,7 +394,7 @@ hyuncello_kg/
 | source | VARCHAR | 출처 |
 | category | VARCHAR | 분류 |
 | confidence | FLOAT | 신뢰도 |
-| rank | INTEGER | 랭크 |
+| rank | VARCHAR | 랭크 |
 | created_by | VARCHAR | 생성자 |
 | source_uri | VARCHAR | 원본 URI |
 | valid_from / valid_to | VARCHAR | 유효기간 |
@@ -333,6 +415,10 @@ hyuncello_kg/
 | created_at | TIMESTAMP | 생성 시각 |
 | doc_id | VARCHAR | 문서 ID |
 | chunk_index | INTEGER | 청크 인덱스 |
+| content_hash | VARCHAR | 콘텐츠 해시 (incremental indexing) |
+| seen_token | VARCHAR | 활성 청크 마킹 |
+
+> DuckDB는 fulltext 인덱스가 없으므로 keyword/graph search 시 Go BM25 fallback을 사용한다 (Score=0일 때).
 
 ---
 
@@ -340,15 +426,21 @@ hyuncello_kg/
 
 | 변수 | 설명 |
 |------|------|
-| `GLM_API_KEY` | LLM/임베딩 API 키 (llm.arobot4all.dev) |
+| `HYKG_LLM_API_KEY` (또는 `AROBOT_API_KEY`) | LLM/임베딩 API 키 (llm.arobot4all.dev) |
+| `NEO4J_URI` | Neo4j Bolt URI (예: `bolt://localhost:7687`) |
+| `NEO4J_USERNAME` | Neo4j 사용자명 (기본 `neo4j`) |
+| `NEO4J_PASSWORD` | Neo4j 비밀번호 |
 | `SLACK_BOT_TOKEN` | Slack 봇 토큰 (xoxb-) |
 | `SLACK_USER_TOKEN` | Slack 유저 토큰 (xoxp-) |
 | `SLACK_APP_TOKEN` | Slack 앱 토큰 (xapp-) |
 | `LINEAR_API_KEY` | Linear API 키 |
 | `NOTION_API_KEY` | Notion API 키 |
-| `HYKG_DB_PATH` | DuckDB 경로 오버라이드 |
+| `HYKG_DB_PATH` | DuckDB 경로 오버라이드 (fallback 시) |
 | `HYKG_CONFIG_PATH` | 설정 파일 경로 오버라이드 |
-| `NER_IDLE_TIMEOUT` | NER 서버 유휴 종료 시간(초, 기본 600) |
+| `HYKG_TEMPLATES_DIR` | YAML 템플릿 디렉토리 경로 |
+
+> **제거됨**: `NER_IDLE_TIMEOUT` (NER 서버 제거로 더 이상 사용 안 함)
+> **변경됨**: `GLM_API_KEY` → `HYKG_LLM_API_KEY` (또는 `AROBOT_API_KEY`)
 
 ---
 
@@ -362,17 +454,29 @@ go build -o bin/hyuncello-kg ./cmd/hyuncello-kg/
 # 전체 테스트
 go test ./...
 
-# 쿼리
+# 쿼리 (Neo4j 사용 시 config.yaml에 neo4j.uri 설정)
 ./bin/hyuncello-kg query "로봇축구" --json --top-k 5
 
 # 통계
 ./bin/hyuncello-kg stats --json
 
-# NER 서버 시작 (필요시)
-cd ner && source .venv/bin/activate
-gliner-server   # :9999
-kiwi-server     # :9998
-mecab-server    # :9997
+# DuckDB → Neo4j 마이그레이션 (API 호출 0회, 임베딩 직접 복사, ~30초)
+./bin/hyuncello-kg migrate
+
+# MCP 서버 시작
+./bin/hyuncello-kg mcp
+```
+
+### Neo4j 실행 (Docker)
+
+```bash
+docker run -d --name neo4j-kg \
+  -p 7474:7474 -p 7687:7687 \
+  -e NEO4J_AUTH=neo4j/<password> \
+  -e NEO4J_server_memory_heap_initial__size=1G \
+  -e NEO4J_server_memory_heap_max__size=1G \
+  -e NEO4J_server_memory_pagecache_size=1G \
+  neo4j:5
 ```
 
 ---
@@ -381,18 +485,26 @@ mecab-server    # :9997
 
 | 지표 | 수치 |
 |------|------|
-| 노드 | 11,564 |
-| 엣지 | 28,757 |
-| VDB 청크 | 11,548 |
-| Slack 노드 | 11,315 (97%) |
-| Linear 노드 | 160 |
-| Notion 노드 | 73 |
+| 노드 | 72,999 |
+| 엣지 | 304,951 |
+| VDB 청크 | 22,786 |
+| Slack 노드 | ~11,315 |
+| Linear 노드 | ~160 |
+| Notion 노드 | ~73 |
 
 ---
 
 ## 개선 로드맵
 
-- **Slack 본문 NER→triple 추출**: 현재 메타데이터 직삽입만 완료. 본문에서 관계 추출은 TODO
-- **자동 사전 학습**: GLiNER hits → MeCab/Kiwi 학습 신호 auto_dict.jsonl 기록
-- **별칭 정규화 강화**: AROBOT↔AeiROBOT 등 알려진 변형 자동 매핑 확장
-- **DuckDB 인덱스 추가**: nodes.description, edges.source_id/target_id 등 쿼리 성능 개선
+P0~P7(관계 추출, multi-hop, community detection, reranker, 토큰 예산, gleaning, YAML 템플릿, MCP) 전부 완료.
+
+**새 TODO**:
+- Neo4j native fulltext 검증 (한국어 CJK analyzer 적용 검토)
+- 하이브리드 단일 Cypher UNION (Go RRF → Cypher UNION으로 대체, ~500줄 → ~100줄)
+- 배치 ingest 병렬화 (LLM 병렬 + Neo4j 동시 쓰기, GLM-5.2-Instant)
+- 재수집 (GLM-5.2 + 한국어 프롬프트 + Linear/Notion 본문)
+- RSS 실제 수집 (Engineering Blogs OPML + awesome-devblog YAML)
+- JSON parse retry 로직 (GLM-5.2-Instant JSON 포맷 오류)
+- Neo4j GDS 커뮤니티 감지 (현재 Go 메모리 Louvain → GDS로 대체)
+
+상세는 `docs/roadmap.md` 참고.

@@ -4,40 +4,100 @@
 
 IngestPipeline이 Chunk를 받아 2개 goroutine으로 동시 처리:
 
-- **VDB goroutine**: 배치(16) 단위 임베딩 → DuckDB vdb upsert
-- **KG goroutine**: NER worker pool(4) → Node/Edge upsert
+- **VDB goroutine**: 배치(16) 단위 임베딩 → Neo4j/DuckDB vdb upsert
+- **KG goroutine**: LLM worker pool(8) → Node/Edge upsert
 
 소스별 분기 없이 단일 파이프라인. "데이터가 쪼개지는 게 싫다" 철학.
 
-## 3-Tier NER: 계단식 병합
+## LLM 추출: LightRAG 단일 패스
 
-상위 티어가 항상 우선. 하위 티어는 미검출 엔티티만 보강.
+이전 3-Tier NER(GLiNER→Kiwi→MeCab) 파이프라인은 제거되었다. 현재는 LLM 기반 단일 패스 추출을 사용한다.
 
 ```
-GLiNER (Tier 1) → 결과 집합 A
-Kiwi   (Tier 2) → 결과 집합 B (A와 겹치지 않는 것만 추가)
-MeCab  (Tier 3) → 결과 집합 C (A∪B와 겹치지 않는 것만 추가)
+Chunk → LLMExtractor.ExtractEntitiesAndRelations(text)
+       ↓ chunk당 LLM 1회 호출 (GLM-5.2-Instant)
+       ↓ JSON: { entities: [...], relations: [...] }
+       ↓ 엔티티+관계 동시 추출
+       → Node/Edge upsert
 ```
 
-- 조사 후위 제거: 은/는/이/가/을/를/도/에/로
-- subsume 필터: "에이"가 "에이로봇"에 포함되면 제거
-- MeCab 서버 불가 시 heuristic 폴백 (Tier 4)
+- **엔진**: GLM-5.2-Instant (OpenAI 호환 `/v1/chat/completions`)
+- **출력**: JSON (`entities` 배열 + `relations` 배열)
+- **Gleaning**: `--gleaning` 플래그(최대 3)로 같은 텍스트 재추출 → 새 결과만 머지 (dedup by name, case-insensitive)
+- **엔티티 타입**: person, organization, location, event, concept, method, content, artifact, other
+- **다국어**: 입력 텍스트와 동일한 언어로 description 작성
 
-## RRF: 3-way 병렬 검색
+**삭제된 legacy 파일**: `gliner.go`, `kiwi.go`, `mecab.go`, `pipeline.go`, `relation_extract.go`, `dual.go` + 관련 테스트 6개. `ner/` 디렉토리는 코드에 남아있지만 사용 안 함.
 
-graph + keyword + vector 3경로를 goroutine으로 병렬 실행 후 RRF 병합.
+## RRF: 4-way 병렬 검색
+
+graph + keyword + vector + community 4경로를 goroutine으로 병렬 실행 후 RRF 병합.
 
 - RRF 공식: `weight / (k + rank + 1)` (k=60)
 - 가중치: graph=0.4, vector=0.4, keyword=0.2
 - doc_id 기준 중복 제거 + 점수 누적
+- 2-hop 결과는 0.7x 가중치 (1-hop보다 낮게)
+
+## SearchStore: 백엔드 추상화
+
+`query` 패키지가 `*store.DuckDBGraphStore` 타입 단언으로 `QueryRows()`, `DB()`를 직접 참조하던 것을 `SearchStore` 인터페이스로 추상화. DuckDB/Neo4j 양쪽 구현 가능.
+
+```go
+type SearchStore interface {
+    GraphStore
+    SearchNodesByKeywords(keywords []string, topK int) ([]NodeMatch, error)
+    GetNodeEdges(nodeID string, topK int) ([]EdgeMatch, error)
+    GetNodeDescByID(nodeID string) (string, error)
+    SearchNodesByKeywords2Hop(keywords []string, topK int) ([]Hop2Match, error)
+    SearchVDBByKeywords(keywords []string, topK int) ([]VDBMatch, error)
+    // ... community 관련 메서드
+}
+```
+
+- `DuckDBGraphStore`와 `Neo4jGraphStore` 모두 `SearchStore`를 구현 (컴파일 타임 단언)
+- `NodeMatch.Score` / `VDBMatch.Score`: Neo4j fulltext의 경우 Lucene BM25 score, DuckDB의 경우 0 (Go fallback)
+
+## Fulltext BM25: Neo4j Lucene
+
+이전 `CONTAINS` 풀스캔(73K 노드) + Go BM25 계산(0.xx 대 의미 없는 값)에서 Neo4j Lucene Fulltext 인덱스로 전환.
+
+- **인덱스**:
+  - `entity_fts` ON `(e:Entity)` `[e.id, e.description, e.type, e.aliases]`
+  - `chunk_fts` ON `(c:Chunk)` `[c.content]`
+- **쿼리**: `CALL db.index.fulltext.queryNodes('entity_fts', $query) YIELD node, score`
+- **score**: native BM25 (7.2, 10.8 등 정확값)
+- **적용 범위**: keyword search, graph search, 2-hop search, community search 전부 fulltext로 전환
+- **Go 코드**: `bm25Score` 함수, `isCJK` 함수, `bm25K1`/`bm25B` 상수 삭제. `keyword_search.go` 142줄 → 120줄.
+- **DuckDB 호환성**: DuckDB는 여전히 Go BM25 fallback 사용 (Score=0이면 fallback)
+
+## Neo4j / DuckDB: 자동 분기
+
+`config.yaml`의 `neo4j.uri` 설정 여부로 스토어를 자동 분기 (`cmd/hyuncello-kg/stores.go`).
+
+```
+openStores(cfg)
+  ├─ cfg.Neo4j.URI != "" → openNeo4jStores()  (primary)
+  └─ else                → openDuckDBStores() (fallback)
+```
+
+- **Neo4j**: ACID 트랜잭션, 멀티 에이전트 동시 쓰기 지원, Lucene fulltext, HNSW vector
+- **DuckDB**: 단일 파일, 단일 쓰기 잠금, persistent, SQL 쿼리 가능, Go BM25 fallback
 
 ## DuckDB: INSERT OR REPLACE
 
 go-duckdb 바인딩 버그 회피를 위해 `INSERT OR REPLACE` 기반 upsert 사용.
 실패 시 최대 3회 재시도 (지수 백오프).
 
-## NER 서버: 유휴 자동 종료
+## Neo4j: UNWIND 배치 쓰기
 
-모든 NER 서버에 IdleWatcher 장착.
-마지막 요청 후 N초(기본 600초) 경과 시 `os._exit(0)` 자동 종료.
-launchd KeepAlive=false와 연동하여 리소스 절약.
+`migrate` 명령어와 배치 ingest에서 `UNWIND $batch AS row` Cypher로 대량 삽입.
+기본 배치 크기 500. 임베딩은 API 재호출 없이 DuckDB에서 직접 복사 (마이그레이션 시 API 호출 0회).
+
+## 커뮤니티: Louvain (Go 메모리)
+
+현재 Louvain 알고리즘을 순수 Go로 메모리에서 구현 (`community.go`).
+Neo4j GDS 플러그인으로 대체가 TODO.
+
+- `LoadGraphFromStore` → 전체 엣지 로드 → Go 메모리에서 Louvain 실행
+- 결과를 `:Community`/`:HAS_MEMBER`로 저장
+- LLM으로 커뮤니티 리포트 생성 (배치, 동시성 지원)

@@ -11,15 +11,36 @@
 | T5 | Slack ingest (메타데이터 직삽입) | ✅ 완료 |
 | T6 | 3-way RRF 쿼리 파이프라인 | ✅ 완료 |
 | T7 | provider.py 기능 완성 (kg_insert/prefetch/alembic) | ✅ 완료 |
-| T8 | MeCab 화이트리스트 (NNP/NNG/SL) | ✅ 완료 |
+| T8 | MeCab 화이트리스트 (NNP/NNG/SL) | ✅ 완료 (legacy — NER 제거됨) |
 | T9 | reindex 패키지 삭제 | ✅ 완료 |
 | T10 | ResolveNodeID 3단계 + get-node --json | ✅ 완료 |
+| T11 | 관계(엣지) 추출 (P0) | ✅ 완료 — LLM LightRAG 단일 패스 |
+| T12 | Multi-hop 검색 (P1) | ✅ 완료 — `--depth 2` |
+| T13 | Community Detection + Reports (P2) | ✅ 완료 — Louvain(Go) + LLM 리포트 |
+| T14 | Reranker (P3) | ✅ 완료 — `--rerank` |
+| T15 | 토큰 예산 관리 (P4) | ✅ 완료 — `--max-tokens` |
+| T16 | Gleaning 루프 (P5) | ✅ 완료 — `--gleaning` |
+| T17 | YAML 템플릿 시스템 (P6) | ✅ 완료 — `templates/` |
+| T18 | MCP 서버 (P7) | ✅ 완료 — mark3labs/mcp-go v0.55.0 |
+| T19 | RSS ingest | ✅ 완료 — `rss_ingest.go` |
+| T20 | Neo4j 스토어 구현 | ✅ 완료 — `neo4j_graph.go`/`neo4j_vector.go`/`neo4j_search.go` |
+| T21 | DuckDB → Neo4j 마이그레이션 | ✅ 완료 — `migrate` 명령어, ~30초, API 0회 |
+| T22 | Lucene Fulltext BM25 검색 | ✅ 완료 — `entity_fts`/`chunk_fts` |
+| T23 | HNSW Vector 인덱스 | ✅ 완료 — 1024dim, cosine |
+| T24 | SearchStore 인터페이스 추상화 | ✅ 완료 — DuckDB/Neo4j 양쪽 구현 |
+| T25 | LLM 추출 전환 (3-Tier NER 제거) | ✅ 완료 — GLM-5.2-Instant LightRAG 단일 패스 |
+| T26 | legacy NER 파일 삭제 | ✅ 완료 — gliner/kiwi/mecab/pipeline/dual + 테스트 6개 |
 
 ## 대기
 
 | ID | 작업 | 상태 |
 |----|------|------|
-| T11 | Slack 본문 NER→triple 추출 | ⏳ 대기 |
-| T12 | 자동 사전 학습 (GLiNER→auto_dict.jsonl) | ⏳ 대기 |
-| T13 | DuckDB 인덱스 추가 | ⏳ 대기 |
-| T14 | VDB 청크 품질 개선 (Slack 97% 과대) | ⏳ 대기 |
+| T27 | Neo4j native fulltext 검증 (한국어 CJK analyzer) | ⏳ 대기 |
+| T28 | 하이브리드 단일 Cypher UNION (Go RRF → Cypher UNION) | ⏳ 대기 |
+| T29 | 배치 ingest 병렬화 (LLM 병렬 + Neo4j 동시 쓰기) | ⏳ 대기 |
+| T30 | 재수집 (GLM-5.2 + 한국어 프롬프트 + Linear/Notion 본문) | ⏳ 대기 |
+| T31 | RSS 실제 수집 (Engineering Blogs OPML + awesome-devblog) | ⏳ 대기 |
+| T32 | JSON parse retry 로직 (GLM-5.2-Instant JSON 오류) | ⏳ 대기 |
+| T33 | Neo4j GDS 커뮤니티 감지 (Go Louvain → GDS) | ⏳ 대기 |
+| T34 | 별칭 정규화 확장 (AROBOT↔AeiROBOT 등) | ⏳ 대기 |
+| T35 | VDB 청크 품질 개선 (Slack 과대 점유 구조) | ⏳ 대기 |

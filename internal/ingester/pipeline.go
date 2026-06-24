@@ -1,4 +1,4 @@
-package main
+package ingester
 
 import (
 	"fmt"
@@ -11,11 +11,12 @@ import (
 	"github.com/hyuncello/kg/internal/ingest"
 	"github.com/hyuncello/kg/internal/ingest/linear"
 	"github.com/spf13/cobra"
+	"github.com/hyuncello/kg/internal/app"
 )
 
 // newPipeline creates an IngestPipeline with GraphStore + VectorStore.
 // Returns the pipeline, a cleanup function, or an error.
-func newPipeline(dbPath string, chunker chunk.SourceChunker) (*ingest.IngestPipeline, func(), error) {
+func NewPipeline(dbPath string, chunker chunk.SourceChunker) (*ingest.IngestPipeline, func(), error) {
 	cfg, err := config.Load("")
 	if err != nil {
 		return nil, nil, fmt.Errorf("load config: %w", err)
@@ -24,7 +25,7 @@ func newPipeline(dbPath string, chunker chunk.SourceChunker) (*ingest.IngestPipe
 		dbPath = cfg.DBPath
 	}
 
-	gs, vs, cleanup, err := openStores(cfg, dbPath)
+	gs, vs, cleanup, err := app.OpenStores(cfg, dbPath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -48,7 +49,7 @@ func newPipeline(dbPath string, chunker chunk.SourceChunker) (*ingest.IngestPipe
 	return pipeline, cleanup, nil
 }
 
-func newIngestCmd() *cobra.Command {
+func NewIngestCmd() *cobra.Command {
 	var (
 		flagIngestSrc   string
 		flagTeam        string

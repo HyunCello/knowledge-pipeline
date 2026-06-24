@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"fmt"
@@ -18,7 +18,7 @@ import (
 // the GraphStore's *sql.DB connection (single-writer constraint), so only the
 // GraphStore is closed. For Neo4j, the VectorStore shares the driver, so only
 // the GraphStore (driver) is closed.
-func openStores(cfg *config.Config, dbPath string) (store.GraphStore, store.VectorStore, func(), error) {
+func OpenStores(cfg *config.Config, dbPath string) (store.GraphStore, store.VectorStore, func(), error) {
 	if cfg.Neo4j.URI != "" {
 		return openNeo4jStores(cfg)
 	}
@@ -87,7 +87,7 @@ func openDuckDBStores(cfg *config.Config, dbPath string) (store.GraphStore, stor
 
 // openGraphStoreOnly creates just a GraphStore based on config (no VectorStore).
 // Used by commands that only need graph operations (stats, hop, get-node, etc.).
-func openGraphStoreOnly(cfg *config.Config, dbPath string) (store.GraphStore, func(), error) {
+func OpenGraphStoreOnly(cfg *config.Config, dbPath string) (store.GraphStore, func(), error) {
 	if cfg.Neo4j.URI != "" {
 		password := cfg.Neo4j.Password
 		if password == "" {

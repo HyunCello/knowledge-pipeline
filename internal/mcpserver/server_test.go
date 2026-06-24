@@ -1,4 +1,4 @@
-package main
+package mcpserver
 
 // Phase 7 TDD: MCP 도구 등록 검증
 // - newMCPServer가 8개 도구(search, get_context, get_node, hop, stats,
@@ -118,7 +118,7 @@ func TestNewMCPServerRegistersAllTools(t *testing.T) {
 	vs := &mcpMockVectorStore{}
 	cfg := &config.Config{}
 
-	s := newMCPServer(gs, vs, cfg)
+	s := NewMCPServer(gs, vs, cfg)
 	if s == nil {
 		t.Fatal("newMCPServer returned nil")
 	}
@@ -156,7 +156,7 @@ func TestSearchToolDescriptionOptimized(t *testing.T) {
 	vs := &mcpMockVectorStore{}
 	cfg := &config.Config{}
 
-	s := newMCPServer(gs, vs, cfg)
+	s := NewMCPServer(gs, vs, cfg)
 	tools := s.ListTools()
 
 	tool, ok := tools["search"]
@@ -181,7 +181,7 @@ func TestGetContextToolRegistered(t *testing.T) {
 	vs := &mcpMockVectorStore{}
 	cfg := &config.Config{}
 
-	s := newMCPServer(gs, vs, cfg)
+	s := NewMCPServer(gs, vs, cfg)
 	tools := s.ListTools()
 
 	tool, ok := tools["get_context"]
@@ -199,7 +199,7 @@ func TestCreateNodeToolRegistered(t *testing.T) {
 	vs := &mcpMockVectorStore{}
 	cfg := &config.Config{}
 
-	s := newMCPServer(gs, vs, cfg)
+	s := NewMCPServer(gs, vs, cfg)
 	tools := s.ListTools()
 
 	tool, ok := tools["create_node"]
@@ -217,7 +217,7 @@ func TestCreateEdgeToolRegistered(t *testing.T) {
 	vs := &mcpMockVectorStore{}
 	cfg := &config.Config{}
 
-	s := newMCPServer(gs, vs, cfg)
+	s := NewMCPServer(gs, vs, cfg)
 	tools := s.ListTools()
 
 	tool, ok := tools["create_edge"]
@@ -235,7 +235,7 @@ func TestAddObservationToolRegistered(t *testing.T) {
 	vs := &mcpMockVectorStore{}
 	cfg := &config.Config{}
 
-	s := newMCPServer(gs, vs, cfg)
+	s := NewMCPServer(gs, vs, cfg)
 	tools := s.ListTools()
 
 	tool, ok := tools["add_observation"]

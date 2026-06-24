@@ -1,10 +1,10 @@
-package main
+package mcpserver
 
 import (
 	"github.com/spf13/cobra"
 )
 
-func newMCPCmd() *cobra.Command {
+func NewMCPCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Short: "Start MCP server (stdio or http transport) exposing KG tools to AI agents",
@@ -25,7 +25,7 @@ Configuration is loaded from the same config.yaml / env vars as the rest of the 
 		RunE: func(cmd *cobra.Command, args []string) error {
 			t, _ := cmd.Flags().GetString("transport")
 			addr, _ := cmd.Flags().GetString("addr")
-			return runMCP(MCPTransport(t), addr)
+			return RunMCP(MCPTransport(t), addr)
 		},
 	}
 	cmd.Flags().String("transport", "stdio", "Transport: stdio or http")

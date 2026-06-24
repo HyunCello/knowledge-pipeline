@@ -1,4 +1,4 @@
-package main
+package ingester
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/ingest/kakao"
+	"github.com/hyuncello/kg/internal/app"
 )
 
 func ingestKakao(ctx context.Context, chatIDs []string, dryRun bool, limit int, dbPath string, incremental bool) error {
@@ -49,7 +50,7 @@ func ingestKakao(ctx context.Context, chatIDs []string, dryRun bool, limit int, 
 		if effectiveDBPath == "" {
 			effectiveDBPath = cfg.DBPath
 		}
-		gs, cleanup, err := openGraphStoreOnly(cfg, effectiveDBPath)
+		gs, cleanup, err := app.OpenGraphStoreOnly(cfg, effectiveDBPath)
 		if err != nil {
 			return fmt.Errorf("open graph store for watermark: %w", err)
 		}
@@ -66,7 +67,7 @@ func ingestKakao(ctx context.Context, chatIDs []string, dryRun bool, limit int, 
 		return nil
 	}
 
-	pipeline, cleanup, err := newPipeline(dbPath, chunk.NewKakaoChunker())
+	pipeline, cleanup, err := NewPipeline(dbPath, chunk.NewKakaoChunker())
 	if err != nil {
 		return err
 	}

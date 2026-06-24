@@ -1,4 +1,4 @@
-package main
+package mcpserver
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"github.com/hyuncello/kg/internal/store"
 	mcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/hyuncello/kg/internal/app"
 )
 
 // registerSearchTool registers the `search` tool: KG²RAG search.
@@ -64,7 +65,7 @@ func formatSearchResult(q string, r *model.QueryResult) string {
 		len(r.SearchResults), r.KGCount, r.VectorCount, r.KeywordCount, r.CommunityCount)
 	b.WriteString("---\n")
 	for i, sr := range r.SearchResults {
-		fmt.Fprintf(&b, "%d. [%s] %.4f %s\n", i+1, sr.Source, sr.Score, truncate(sr.Content, 200))
+		fmt.Fprintf(&b, "%d. [%s] %.4f %s\n", i+1, sr.Source, sr.Score, app.Truncate(sr.Content, 200))
 	}
 	if r.GraphErr != "" {
 		fmt.Fprintf(&b, "graph error: %s\n", r.GraphErr)
@@ -183,10 +184,10 @@ func formatHop(id string, depth int, results []model.HopResult) string {
 		if r.Hop == 2 && r.IntermediateID != "" {
 			fmt.Fprintf(&b, "%d. [%s] —[%s]→ [%s] —[%s]→ [%s] %s\n",
 				i+1, r.EdgeSourceID, r.Hop1Relation, r.IntermediateID,
-				r.Relation, r.EdgeTargetID, truncate(r.Description, 100))
+				r.Relation, r.EdgeTargetID, app.Truncate(r.Description, 100))
 		} else {
 			fmt.Fprintf(&b, "%d. [%s] %s —[%s]→ [%s] %s\n",
-				i+1, r.EdgeSourceID, r.Relation, r.EdgeDesc, r.EdgeTargetID, truncate(r.Description, 100))
+				i+1, r.EdgeSourceID, r.Relation, r.EdgeDesc, r.EdgeTargetID, app.Truncate(r.Description, 100))
 		}
 	}
 	return b.String()
@@ -298,7 +299,7 @@ func formatGetContextDefault(q string, r *model.QueryResult, hops []hopInfo) str
 
 	fmt.Fprintf(&b, "### Search Results\n")
 	for i, sr := range r.SearchResults {
-		fmt.Fprintf(&b, "%d. [%s] %.4f %s\n", i+1, sr.Source, sr.Score, truncate(sr.Content, 200))
+		fmt.Fprintf(&b, "%d. [%s] %.4f %s\n", i+1, sr.Source, sr.Score, app.Truncate(sr.Content, 200))
 	}
 	if r.GraphErr != "" {
 		fmt.Fprintf(&b, "graph error: %s\n", r.GraphErr)
@@ -319,7 +320,7 @@ func formatGetContextDefault(q string, r *model.QueryResult, hops []hopInfo) str
 		hasHops = true
 		for _, hop := range h.hops {
 			fmt.Fprintf(&b, "[%s] —[%s]→ [%s] %s\n",
-				hop.EdgeSourceID, hop.Relation, hop.EdgeTargetID, truncate(hop.Description, 100))
+				hop.EdgeSourceID, hop.Relation, hop.EdgeTargetID, app.Truncate(hop.Description, 100))
 		}
 	}
 	if !hasHops {
@@ -333,7 +334,7 @@ func formatGetContextCompact(q string, r *model.QueryResult, hops []hopInfo) str
 	var b strings.Builder
 	fmt.Fprintf(&b, "KG Context: %s\n", q)
 	for i, sr := range r.SearchResults {
-		fmt.Fprintf(&b, "%d. [%s] %s\n", i+1, sr.Source, truncate(sr.Content, 80))
+		fmt.Fprintf(&b, "%d. [%s] %s\n", i+1, sr.Source, app.Truncate(sr.Content, 80))
 	}
 	hasHops := false
 	for _, h := range hops {
@@ -343,7 +344,7 @@ func formatGetContextCompact(q string, r *model.QueryResult, hops []hopInfo) str
 		for _, hop := range h.hops {
 			hasHops = true
 			fmt.Fprintf(&b, "Related: %s → %s (%s)\n",
-				truncate(hop.EdgeSourceID, 30), truncate(hop.EdgeTargetID, 30), hop.Relation)
+				app.Truncate(hop.EdgeSourceID, 30), app.Truncate(hop.EdgeTargetID, 30), hop.Relation)
 		}
 	}
 	if !hasHops {
@@ -376,7 +377,7 @@ func formatGetContextJSON(q string, r *model.QueryResult, hops []hopInfo) string
 		cb.Results = append(cb.Results, resultItem{
 			Source:  sr.Source,
 			Score:   sr.Score,
-			Content: truncate(sr.Content, 200),
+			Content: app.Truncate(sr.Content, 200),
 		})
 	}
 	for _, h := range hops {

@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"encoding/json"
@@ -8,9 +8,10 @@ import (
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/extract"
 	"github.com/spf13/cobra"
+	"github.com/hyuncello/kg/internal/app"
 )
 
-func newExtractCmd() *cobra.Command {
+func NewExtractCmd() *cobra.Command {
 	var (
 		flagJSON       bool
 		flagGleaning   int
@@ -75,7 +76,7 @@ func newExtractCmd() *cobra.Command {
 
 			fmt.Printf("Extracted %d entities (method=%s)\n", result.Count, result.Method)
 			for i, e := range result.Entities {
-				fmt.Printf("%d. [%s] %s — %s\n", i+1, e.Type, e.Name, truncate(e.Description, 80))
+				fmt.Printf("%d. [%s] %s — %s\n", i+1, e.Type, e.Name, app.Truncate(e.Description, 80))
 			}
 			return nil
 		},

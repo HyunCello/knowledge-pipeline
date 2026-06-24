@@ -1,4 +1,4 @@
-package main
+package ingester
 
 import (
 	"context"
@@ -8,13 +8,14 @@ import (
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/ingest/linear"
+	"github.com/hyuncello/kg/internal/app"
 )
 
 func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, dbPath string, incremental bool) error {
 	// Read API key from env
 	apiKey := os.Getenv("LINEAR_API_KEY")
 	if apiKey == "" {
-		apiKey = readEnvKeyValue("LINEAR_API_KEY")
+		apiKey = app.ReadEnvKeyValue("LINEAR_API_KEY")
 	}
 	if apiKey == "" {
 		return fmt.Errorf("LINEAR_API_KEY not set: export LINEAR_API_KEY or add to ~/.hermes/.env")
@@ -32,7 +33,7 @@ func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, db
 		if effectiveDBPath == "" {
 			effectiveDBPath = cfg.DBPath
 		}
-		gs, cleanup, err := openGraphStoreOnly(cfg, effectiveDBPath)
+		gs, cleanup, err := app.OpenGraphStoreOnly(cfg, effectiveDBPath)
 		if err != nil {
 			return fmt.Errorf("open graph store for watermark: %w", err)
 		}
@@ -56,7 +57,7 @@ func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, db
 		return nil
 	}
 
-	pipeline, cleanup, err := newPipeline(dbPath, chunk.NewLinearChunker())
+	pipeline, cleanup, err := NewPipeline(dbPath, chunk.NewLinearChunker())
 	if err != nil {
 		return err
 	}

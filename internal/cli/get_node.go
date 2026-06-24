@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"encoding/json"
@@ -7,9 +7,10 @@ import (
 
 	"github.com/hyuncello/kg/config"
 	"github.com/spf13/cobra"
+	"github.com/hyuncello/kg/internal/app"
 )
 
-func newGetNodeCmd() *cobra.Command {
+func NewGetNodeCmd() *cobra.Command {
 	var (
 		flagJSON   bool
 		flagDBPath string
@@ -29,7 +30,7 @@ func newGetNodeCmd() *cobra.Command {
 				dbPath = flagDBPath
 			}
 
-			gs, cleanup, err := openGraphStoreOnly(cfg, dbPath)
+			gs, cleanup, err := app.OpenGraphStoreOnly(cfg, dbPath)
 			if err != nil {
 				return err
 			}

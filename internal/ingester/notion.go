@@ -1,4 +1,4 @@
-package main
+package ingester
 
 import (
 	"context"
@@ -8,13 +8,14 @@ import (
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/ingest/notion"
+	"github.com/hyuncello/kg/internal/app"
 )
 
 func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, dbPath string, incremental bool) error {
 	// Read API key from env
 	apiKey := os.Getenv("NOTION_API_KEY")
 	if apiKey == "" {
-		apiKey = readEnvKeyValue("NOTION_API_KEY")
+		apiKey = app.ReadEnvKeyValue("NOTION_API_KEY")
 	}
 	if apiKey == "" {
 		return fmt.Errorf("NOTION_API_KEY not set: export NOTION_API_KEY or add to ~/.hermes/.env")
@@ -38,7 +39,7 @@ func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, 
 		if effectiveDBPath == "" {
 			effectiveDBPath = cfg.DBPath
 		}
-		gs, cleanup, err := openGraphStoreOnly(cfg, effectiveDBPath)
+		gs, cleanup, err := app.OpenGraphStoreOnly(cfg, effectiveDBPath)
 		if err != nil {
 			return fmt.Errorf("open graph store for watermark: %w", err)
 		}
@@ -66,7 +67,7 @@ func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, 
 		return nil
 	}
 
-	pipeline, cleanup, err := newPipeline(dbPath, chunk.NewNotionChunker())
+	pipeline, cleanup, err := NewPipeline(dbPath, chunk.NewNotionChunker())
 	if err != nil {
 		return err
 	}

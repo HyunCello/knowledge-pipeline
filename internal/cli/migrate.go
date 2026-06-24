@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 // migrateCmd migrates data from DuckDB to Neo4j.
 // Usage: hyuncello-kg migrate
 // Reads from the DuckDB path in config, writes to the Neo4j URI in config.
-func newMigrateCmd() *cobra.Command {
+func NewMigrateCmd() *cobra.Command {
 	var flagBatchSize int
 	var flagDryRun bool
 

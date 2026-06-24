@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"encoding/json"
@@ -8,9 +8,10 @@ import (
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/model"
 	"github.com/spf13/cobra"
+	"github.com/hyuncello/kg/internal/app"
 )
 
-func newInsertCmd() *cobra.Command {
+func NewInsertCmd() *cobra.Command {
 	var (
 		flagJSON         bool
 		flagDBPath       string
@@ -44,7 +45,7 @@ Examples:
 				dbPath = flagDBPath
 			}
 
-			gs, cleanup, err := openGraphStoreOnly(cfg, dbPath)
+			gs, cleanup, err := app.OpenGraphStoreOnly(cfg, dbPath)
 			if err != nil {
 				return err
 			}

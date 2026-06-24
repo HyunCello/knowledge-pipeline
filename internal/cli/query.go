@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"encoding/json"
@@ -8,9 +8,10 @@ import (
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/query"
 	"github.com/spf13/cobra"
+	"github.com/hyuncello/kg/internal/app"
 )
 
-func newQueryCmd() *cobra.Command {
+func NewQueryCmd() *cobra.Command {
 	var (
 		flagJSON      bool
 		flagTopK      int
@@ -39,7 +40,7 @@ Results are printed as JSON to stdout when --json is set.`,
 				dbPath = flagDBPath
 			}
 
-			gs, vs, cleanup, err := openStores(cfg, dbPath)
+			gs, vs, cleanup, err := app.OpenStores(cfg, dbPath)
 			if err != nil {
 				return err
 			}
@@ -73,7 +74,7 @@ Results are printed as JSON to stdout when --json is set.`,
 				len(result.SearchResults), result.KGCount, result.VectorCount, result.KeywordCount)
 			fmt.Println("---")
 			for i, r := range result.SearchResults {
-				fmt.Printf("%d. [%s] %.4f %s\n", i+1, r.Source, r.Score, truncate(r.Content, 120))
+				fmt.Printf("%d. [%s] %.4f %s\n", i+1, r.Source, r.Score, app.Truncate(r.Content, 120))
 			}
 			if result.GraphErr != "" {
 				fmt.Printf("graph error: %s\n", result.GraphErr)

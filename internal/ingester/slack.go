@@ -1,4 +1,4 @@
-package main
+package ingester
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/ingest"
 	"github.com/hyuncello/kg/internal/ingest/slack"
+	"github.com/hyuncello/kg/internal/app"
 )
 
 func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit int, dbPath string, incremental bool, fetchOnly bool, fromRaw string) error {
@@ -56,7 +57,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 			return nil
 		}
 
-		pipeline, cleanup, err := newPipeline(dbPath, chunk.NewSlackChunker())
+		pipeline, cleanup, err := NewPipeline(dbPath, chunk.NewSlackChunker())
 		if err != nil {
 			return err
 		}
@@ -74,7 +75,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 	if fetchOnly {
 		apiToken := os.Getenv("SLACK_USER_TOKEN")
 		if apiToken == "" {
-			apiToken = readEnvKeyValue("SLACK_USER_TOKEN")
+			apiToken = app.ReadEnvKeyValue("SLACK_USER_TOKEN")
 		}
 		if apiToken == "" {
 			return fmt.Errorf("SLACK_USER_TOKEN not set")
@@ -110,7 +111,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 	// ── Mode: full (fetch + extract) ──
 	apiToken := os.Getenv("SLACK_USER_TOKEN")
 	if apiToken == "" {
-		apiToken = readEnvKeyValue("SLACK_USER_TOKEN")
+		apiToken = app.ReadEnvKeyValue("SLACK_USER_TOKEN")
 	}
 	if apiToken == "" {
 		return fmt.Errorf("SLACK_USER_TOKEN not set: export SLACK_USER_TOKEN or add to ~/.hermes/.env")
@@ -129,7 +130,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 		if effectiveDBPath == "" {
 			effectiveDBPath = cfg.DBPath
 		}
-		gs, cleanup, err := openGraphStoreOnly(cfg, effectiveDBPath)
+		gs, cleanup, err := app.OpenGraphStoreOnly(cfg, effectiveDBPath)
 		if err != nil {
 			return fmt.Errorf("open graph store for watermark: %w", err)
 		}
@@ -157,7 +158,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 		return nil
 	}
 
-	pipeline, cleanup, err := newPipeline(dbPath, chunk.NewSlackChunker())
+	pipeline, cleanup, err := NewPipeline(dbPath, chunk.NewSlackChunker())
 	if err != nil {
 		return err
 	}

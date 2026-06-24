@@ -1,4 +1,4 @@
-package main
+package mcpserver
 
 import (
 	"fmt"
@@ -9,6 +9,7 @@ import (
 	"github.com/hyuncello/kg/internal/store"
 	"github.com/hyuncello/kg/internal/store/neo4j"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/hyuncello/kg/internal/app"
 )
 
 // MCPTransport selects how the MCP server listens.
@@ -21,19 +22,19 @@ const (
 
 // runMCP loads config, opens stores (Neo4j or DuckDB based on config), registers
 // all KG tools on an MCP server, and serves over the chosen transport.
-func runMCP(transport MCPTransport, addr string) error {
+func RunMCP(transport MCPTransport, addr string) error {
 	cfg, err := config.Load("")
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	gs, vs, cleanup, err := openStores(cfg, cfg.DBPath)
+	gs, vs, cleanup, err := app.OpenStores(cfg, cfg.DBPath)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 
-	s := newMCPServer(gs, vs, cfg)
+	s := NewMCPServer(gs, vs, cfg)
 
 	switch transport {
 	case TransportHTTP:
@@ -47,7 +48,7 @@ func runMCP(transport MCPTransport, addr string) error {
 
 // newMCPServer builds an *server.MCPServer with all hyuncello-kg tools registered.
 // Exposed separately from runMCP so it can be unit-tested without binding stdio.
-func newMCPServer(gs store.GraphStore, vs store.VectorStore, cfg *config.Config) *server.MCPServer {
+func NewMCPServer(gs store.GraphStore, vs store.VectorStore, cfg *config.Config) *server.MCPServer {
 	s := server.NewMCPServer("hyuncello-kg", "1.0.0", server.WithToolCapabilities(true))
 
 	registerSearchTool(s, gs, vs, cfg)

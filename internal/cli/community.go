@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"fmt"
@@ -7,9 +7,10 @@ import (
 	"github.com/hyuncello/kg/internal/query"
 	"github.com/hyuncello/kg/internal/store"
 	"github.com/spf13/cobra"
+	"github.com/hyuncello/kg/internal/app"
 )
 
-func newCommunityCmd() *cobra.Command {
+func NewCommunityCmd() *cobra.Command {
 	var (
 		flagDBPath            string
 		flagReportAll         bool
@@ -35,7 +36,7 @@ func newCommunityCmd() *cobra.Command {
 				dbPath = flagDBPath
 			}
 
-			gs, cleanup, err := openGraphStoreOnly(cfg, dbPath)
+			gs, cleanup, err := app.OpenGraphStoreOnly(cfg, dbPath)
 			if err != nil {
 				return err
 			}
@@ -95,7 +96,7 @@ func newCommunityCmd() *cobra.Command {
 				dbPath = flagDBPath
 			}
 
-			gs, cleanup, err := openGraphStoreOnly(cfg, dbPath)
+			gs, cleanup, err := app.OpenGraphStoreOnly(cfg, dbPath)
 			if err != nil {
 				return err
 			}
@@ -140,7 +141,7 @@ func newCommunityCmd() *cobra.Command {
 				dbPath = flagDBPath
 			}
 
-			gs, cleanup, err := openGraphStoreOnly(cfg, dbPath)
+			gs, cleanup, err := app.OpenGraphStoreOnly(cfg, dbPath)
 			if err != nil {
 				return err
 			}
@@ -202,7 +203,7 @@ func newCommunityCmd() *cobra.Command {
 				dbPath = flagDBPath
 			}
 
-			gs, cleanup, err := openGraphStoreOnly(cfg, dbPath)
+			gs, cleanup, err := app.OpenGraphStoreOnly(cfg, dbPath)
 			if err != nil {
 				return err
 			}

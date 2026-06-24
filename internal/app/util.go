@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"os"
@@ -6,11 +6,11 @@ import (
 	"unicode/utf8"
 )
 
-func goVersion() string {
+func GoVersion() string {
 	return "1.26.4"
 }
 
-func truncate(s string, maxLen int) string {
+func Truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
@@ -23,7 +23,7 @@ func truncate(s string, maxLen int) string {
 }
 
 // readEnvKeyValue reads a specific key from ~/.hermes/.env
-func readEnvKeyValue(key string) string {
+func ReadEnvKeyValue(key string) string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
@@ -52,9 +52,9 @@ func readEnvKeyValue(key string) string {
 
 // readEnvFile tries to read LINEAR_API_KEY from ~/.hermes/.env
 // Deprecated: use readEnvKeyValue instead
-func readEnvFile(existing string) string {
+func ReadEnvFile(existing string) string {
 	if existing != "" {
 		return existing
 	}
-	return readEnvKeyValue("LINEAR_API_KEY")
+	return ReadEnvKeyValue("LINEAR_API_KEY")
 }

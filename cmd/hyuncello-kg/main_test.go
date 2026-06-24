@@ -10,10 +10,3 @@ func TestRootCommand(t *testing.T) {
 	// Full CLI integration tests are in tests/integration/cli_test.go.
 	t.Log("main package compiles successfully")
 }
-
-func TestGoVersion(t *testing.T) {
-	v := goVersion()
-	if v == "" {
-		t.Error("goVersion() returned empty string")
-	}
-}

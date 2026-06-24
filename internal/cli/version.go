@@ -1,8 +1,9 @@
-package main
+package cli
 
 import (
 	"fmt"
 
+	"github.com/hyuncello/kg/internal/app"
 	"github.com/spf13/cobra"
 )
 
@@ -12,7 +13,7 @@ var (
 	gitCommit = "unknown"
 )
 
-func newVersionCmd() *cobra.Command {
+func NewVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print version information",
@@ -20,7 +21,7 @@ func newVersionCmd() *cobra.Command {
 			fmt.Printf("hyuncello-kg %s\n", version)
 			fmt.Printf("  commit:  %s\n", gitCommit)
 			fmt.Printf("  built:   %s\n", buildDate)
-			fmt.Printf("  go:      %s\n", goVersion())
+			fmt.Printf("  go:      %s\n", app.GoVersion())
 		},
 	}
 }

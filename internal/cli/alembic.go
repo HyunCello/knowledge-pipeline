@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"encoding/json"
@@ -9,9 +9,10 @@ import (
 	"github.com/hyuncello/kg/internal/extract"
 	"github.com/hyuncello/kg/internal/model"
 	"github.com/spf13/cobra"
+	"github.com/hyuncello/kg/internal/app"
 )
 
-func newAlembicCmd() *cobra.Command {
+func NewAlembicCmd() *cobra.Command {
 	var (
 		flagJSON   bool
 		flagDBPath string
@@ -58,7 +59,7 @@ Upserts results into Neo4j (or DuckDB fallback).`,
 			}
 
 			// Step 2: Convert entities → nodes + upsert
-			gs, cleanup, err := openGraphStoreOnly(cfg, dbPath)
+			gs, cleanup, err := app.OpenGraphStoreOnly(cfg, dbPath)
 			if err != nil {
 				return err
 			}

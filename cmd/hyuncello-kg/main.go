@@ -3,6 +3,9 @@ package main
 import (
 	"os"
 
+	"github.com/hyuncello/kg/internal/cli"
+	"github.com/hyuncello/kg/internal/ingester"
+	"github.com/hyuncello/kg/internal/mcpserver"
 	"github.com/spf13/cobra"
 )
 
@@ -16,18 +19,18 @@ DuckDB-native storage, and LLM-powered entity extraction.`,
 	}
 
 	rootCmd.AddCommand(
-		newVersionCmd(),
-		newQueryCmd(),
-		newStatsCmd(),
-		newHopCmd(),
-		newGetNodeCmd(),
-		newExtractCmd(),
-		newInsertCmd(),
-		newIngestCmd(),
-		newAlembicCmd(),
-		newCommunityCmd(),
-		newMCPCmd(),
-		newMigrateCmd(),
+		cli.NewVersionCmd(),
+		cli.NewQueryCmd(),
+		cli.NewStatsCmd(),
+		cli.NewHopCmd(),
+		cli.NewGetNodeCmd(),
+		cli.NewExtractCmd(),
+		cli.NewInsertCmd(),
+		ingester.NewIngestCmd(),
+		cli.NewAlembicCmd(),
+		cli.NewCommunityCmd(),
+		mcpserver.NewMCPCmd(),
+		cli.NewMigrateCmd(),
 	)
 
 	if err := rootCmd.Execute(); err != nil {

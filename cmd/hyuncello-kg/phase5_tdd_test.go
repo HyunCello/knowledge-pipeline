@@ -93,9 +93,9 @@ func TestCLIVersion(t *testing.T) {
 }
 
 func TestProviderPyExists(t *testing.T) {
-	providerPath := filepath.Join("..", "..", "hermes", "provider.py")
+	providerPath := filepath.Join("..", "..", "python", "hermes", "provider.py")
 	if _, err := os.Stat(providerPath); os.IsNotExist(err) {
-		t.Error("hermes/provider.py should exist")
+		t.Error("python/hermes/provider.py should exist")
 	}
 }
 

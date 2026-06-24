@@ -2,10 +2,10 @@
 
 Architecture:
   Go binary (cmd/hyuncello-kg) — KG²RAG engine (query, ingest, extract, MCP)
-  hermes/  — Hermes Agent MemoryProvider (Python wrapper, subprocess calls)
-  ner/     — Python NER servers (GLiNER + Kiwi, HTTP)
+  python/hermes/ — Hermes Agent MemoryProvider (Python wrapper, subprocess calls)
+  python/ner/    — Python NER servers (GLiNER + Kiwi, HTTP)
 """
-from .hermes import HyuncelloKGMemoryProvider
+from .python.hermes import HyuncelloKGMemoryProvider
 
 
 def register(ctx):

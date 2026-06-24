@@ -144,7 +144,7 @@ query → 4 goroutine 병렬:
 
 **삭제된 파일** (legacy NER): `gliner.go`, `kiwi.go`, `mecab.go`, `pipeline.go`, `relation_extract.go`, `dual.go` + 관련 테스트 6개
 
-**`ner/` 디렉토리**: 코드에는 남아있지만 더 이상 사용하지 않는다 (legacy).
+**`python/ner/` 디렉토리**: GLiNER + Kiwi Python 서버 (활성). MeCab 서버는 폐기.
 
 ## SearchStore 인터페이스
 
@@ -239,7 +239,7 @@ type SearchStore interface {
 
 ## Hermes Provider
 
-`hermes/provider.py` — Go 바이너리를 subprocess로 래핑:
+`python/hermes/provider.py` — Go 바이너리를 subprocess로 래핑:
 
 - `kg_search` → `query --json --top-k`
 - `kg_insert` → `insert --json --type --source hermes`

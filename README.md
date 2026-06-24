@@ -231,13 +231,13 @@ hyuncello-kg extract "에이로봇은 로봇 플랫폼이다" --json --mode ner
 **NER vs LLM 비교** (5샘플): NER+LLM이 평균 +2.2 엔티티, +2.0 관계 더 잡음. 시간 +1.7s.
 상세: [docs/ner-llm-comparison.md](docs/ner-llm-comparison.md)
 
-**`ner/` 디렉토리**: GLiNER + Kiwi Python 서버 (활성). MeCab 서버는 폐기.
+**`python/ner/` 디렉토리**: GLiNER + Kiwi Python 서버 (활성). MeCab 서버는 폐기.
 
 ---
 
 ## Hermes Provider (Python)
 
-`hermes/provider.py` — `HyuncelloKGMemoryProvider` 클래스
+`python/hermes/provider.py` — `HyuncelloKGMemoryProvider` 클래스
 
 | 메서드 | 역할 |
 |--------|------|
@@ -370,9 +370,17 @@ hyuncello_kg/
 │   ├── notion.yaml
 │   └── kakao.yaml
 │
-├── hermes/                   # Hermes MemoryProvider (Python 3.10+)
-│   ├── __init__.py           #   플러그인 진입점
-│   └── provider.py           #   Go 바이너리 subprocess 래핑
+├── python/                   # Python 서브프로젝트
+│   ├── hermes/               #   Hermes MemoryProvider (Python 3.10+)
+│   │   ├── __init__.py       #     패키지 진입점
+│   │   └── provider.py       #     Go 바이너리 subprocess 래핑
+│   └── ner/                  #   NER 서버 (Python 3.11+) — GLiNER + Kiwi
+│       ├── src/hyuncello_ner/
+│       │   ├── gliner/       #     GLiNER 서버 (zero-shot NER)
+│       │   ├── kiwi.py       #     Kiwi 서버 (한국어 형태소)
+│       │   ├── models.py     #     Token/Entity 데이터클래스
+│       │   └── idle_watcher.py  #  유휴 자동 종료
+│       └── pyproject.toml    #   hyuncello-ner 패키지
 │
 ├── integrations/             # 외부 에이전트 라이프사이클 훅 (Layer 3)
 │   ├── install.sh            #   자동 설치 (MCP 체크 → 백업 → JSON 병합 → 검증)
@@ -388,14 +396,6 @@ hyuncello_kg/
 │   ├── codex/                #   Codex CLI command hooks (OMX 병합)
 │   │   └── hooks.example.json
 │   └── README.md             #   전체 통합 가이드
-│
-├── ner/                      # NER 서버 (Python 3.11+) — GLiNER + Kiwi 활성
-│   ├── src/hyuncello_ner/
-│   │   ├── gliner/           #   GLiNER 서버 (zero-shot NER)
-│   │   ├── kiwi.py           #   Kiwi 서버 (한국어 형태소)
-│   │   ├── models.py         #   Token/Entity 데이터클래스
-│   │   └── idle_watcher.py   #   유휴 자동 종료
-│   └── pyproject.toml        #   hyuncello-ner 패키지
 │
 ├── workspace/                # 런타임 데이터 (gitignore)
 │   ├── neo4j-data/           #   Neo4j DB (bind mount)

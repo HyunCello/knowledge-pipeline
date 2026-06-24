@@ -14,7 +14,7 @@ from typing import Any, Optional, Union
 logger = logging.getLogger("hermes.memory.hyuncello_kg")
 
 # Go 바이너리 경로
-_PLUGIN_DIR = Path(__file__).resolve().parent.parent  # ~/.hermes/plugins/hyuncello_kg
+_PLUGIN_DIR = Path(__file__).resolve().parent.parent.parent  # ~/.hermes/plugins/hyuncello_kg
 _GO_BIN = _PLUGIN_DIR / "bin" / "hyuncello-kg"
 _DUCKDB_PATH = _PLUGIN_DIR / "workspace" / "duckdb_kg.duckdb"
 

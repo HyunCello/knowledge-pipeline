@@ -132,9 +132,10 @@ func TestSlackChunker_BasicMessage_ProducesChunk(t *testing.T) {
 	sc := NewSlackChunker()
 	docs := []SourceDoc{
 		{
-			ID:      "msg-001",
-			Content: "로봇축구 대회 준비 관련 논의합시다.",
-			Meta:    map[string]string{"channel": "sw2-dev", "author": "유현", "source_uri": "https://slack.com/ch/sw2-dev/msg-001"},
+			ID:        "msg-001",
+			Content:   "로봇축구 대회 준비 관련 논의합시다.",
+			Timestamp: "1718400000.000100",
+			Meta:      map[string]string{"channel": "sw2-dev", "author": "유현", "source_uri": "https://slack.com/ch/sw2-dev/msg-001"},
 		},
 	}
 
@@ -153,8 +154,9 @@ func TestSlackChunker_BasicMessage_ProducesChunk(t *testing.T) {
 	if got[0].SourceURI != "https://slack.com/ch/sw2-dev/msg-001" {
 		t.Errorf("SourceURI = %q, want slack URL", got[0].SourceURI)
 	}
-	if got[0].SourceNodeID != "msg-001" {
-		t.Errorf("SourceNodeID = %q, want msg-001", got[0].SourceNodeID)
+	// Parent window ID format: <docID>-window-<index>
+	if got[0].SourceNodeID != "msg-001-window-0" {
+		t.Errorf("SourceNodeID = %q, want msg-001-window-0", got[0].SourceNodeID)
 	}
 	// Channel + author prefix in content
 	if !strings.Contains(got[0].Content, "sw2-dev") {
@@ -182,7 +184,7 @@ func TestSlackChunker_LongContent_ProducesMultipleChunks(t *testing.T) {
 	sc := NewSlackChunker()
 	longContent := strings.Repeat("로봇축구 대회 준비 회의입니다. 다음 사항을 논의합니다. ", 30)
 	docs := []SourceDoc{
-		{ID: "long-msg", Content: longContent, Meta: map[string]string{"channel": "general"}},
+		{ID: "long-msg", Content: longContent, Timestamp: "1718400000.000100", Meta: map[string]string{"channel": "general"}},
 	}
 
 	got, err := sc.Chunk(context.Background(), "slack", docs)
@@ -192,10 +194,10 @@ func TestSlackChunker_LongContent_ProducesMultipleChunks(t *testing.T) {
 	if len(got) < 2 {
 		t.Errorf("long content → multiple chunks, got %d", len(got))
 	}
-	// All chunks share same DocID
+	// All chunks share same DocID (parent window ID)
 	for i, c := range got {
-		if c.DocID != "long-msg" {
-			t.Errorf("chunk %d: DocID = %q, want long-msg", i, c.DocID)
+		if c.DocID != "long-msg-window-0" {
+			t.Errorf("chunk %d: DocID = %q, want long-msg-window-0", i, c.DocID)
 		}
 		if c.ChunkIndex != i {
 			t.Errorf("chunk %d: ChunkIndex = %d, want %d", i, c.ChunkIndex, i)
@@ -206,7 +208,7 @@ func TestSlackChunker_LongContent_ProducesMultipleChunks(t *testing.T) {
 func TestSlackChunker_NoSourceURI_FallsBackToDocID(t *testing.T) {
 	sc := NewSlackChunker()
 	docs := []SourceDoc{
-		{ID: "msg-fallback", Content: "hello", Meta: map[string]string{"channel": "test"}},
+		{ID: "msg-fallback", Content: "hello", Timestamp: "1718400000.000100", Meta: map[string]string{"channel": "test"}},
 	}
 
 	got, err := sc.Chunk(context.Background(), "slack", docs)
@@ -216,9 +218,88 @@ func TestSlackChunker_NoSourceURI_FallsBackToDocID(t *testing.T) {
 	if len(got) == 0 {
 		t.Fatal("expected 1 chunk")
 	}
-	// SourceURI falls back to doc.ID when meta has no source_uri
-	if got[0].SourceURI != "msg-fallback" {
-		t.Errorf("SourceURI fallback = %q, want msg-fallback", got[0].SourceURI)
+	// SourceURI falls back to parent window ID when meta has no source_uri
+	if got[0].SourceURI != "msg-fallback-window-0" {
+		t.Errorf("SourceURI fallback = %q, want msg-fallback-window-0", got[0].SourceURI)
+	}
+}
+
+// --- Parent window behavior tests ---
+
+func TestSlackChunker_TimeGap_CreatesSeparateWindows(t *testing.T) {
+	sc := NewSlackChunker()
+	docs := []SourceDoc{
+		{ID: "msg-a", Content: "첫 번째 메시지", Timestamp: "1718400000.000100", Meta: map[string]string{"channel": "dev"}},
+		{ID: "msg-b", Content: "두 번째 메시지", Timestamp: "1718400000.000200", Meta: map[string]string{"channel": "dev"}},
+		// 10분 후 → 새 window
+		{ID: "msg-c", Content: "세 번째 메시지", Timestamp: "1718400600.000100", Meta: map[string]string{"channel": "dev"}},
+	}
+
+	got, err := sc.Chunk(context.Background(), "slack", docs)
+	if err != nil {
+		t.Fatalf("Chunk failed: %v", err)
+	}
+
+	// 2개의 parent window → 2개 이상의 chunk (각 window에서 1개씩)
+	windowIDs := make(map[string]bool)
+	for _, c := range got {
+		windowIDs[c.DocID] = true
+	}
+	if len(windowIDs) < 2 {
+		t.Errorf("time gap > 5min should create 2+ windows, got %d unique DocIDs: %v", len(windowIDs), windowIDs)
+	}
+}
+
+func TestSlackChunker_SameChannelCloseInTime_GroupsIntoWindow(t *testing.T) {
+	sc := NewSlackChunker()
+	docs := []SourceDoc{
+		{ID: "msg-a", Content: "첫 번째 메시지입니다.", Timestamp: "1718400000.000100", Meta: map[string]string{"channel": "dev", "author": "김"}},
+		{ID: "msg-b", Content: "두 번째 메시지입니다.", Timestamp: "1718400030.000100", Meta: map[string]string{"channel": "dev", "author": "이"}},
+		{ID: "msg-c", Content: "세 번째 메시지입니다.", Timestamp: "1718400060.000100", Meta: map[string]string{"channel": "dev", "author": "박"}},
+	}
+
+	got, err := sc.Chunk(context.Background(), "slack", docs)
+	if err != nil {
+		t.Fatalf("Chunk failed: %v", err)
+	}
+
+	// 3개 메시지가 1분 간격 → 1개 window → 1개 chunk (합쳐진 텍스트)
+	windowIDs := make(map[string]bool)
+	for _, c := range got {
+		windowIDs[c.DocID] = true
+	}
+	if len(windowIDs) != 1 {
+		t.Errorf("close-in-time messages should group into 1 window, got %d unique DocIDs", len(windowIDs))
+	}
+
+	// chunk content should contain all 3 messages
+	if len(got) > 0 {
+		content := got[0].Content
+		if !strings.Contains(content, "첫 번째") || !strings.Contains(content, "두 번째") || !strings.Contains(content, "세 번째") {
+			t.Errorf("window chunk should contain all messages, got: %q", content)
+		}
+	}
+}
+
+func TestSlackChunker_DifferentChannels_SeparateWindows(t *testing.T) {
+	sc := NewSlackChunker()
+	docs := []SourceDoc{
+		{ID: "msg-a", Content: "채널 A 메시지", Timestamp: "1718400000.000100", Meta: map[string]string{"channel": "channel-a"}},
+		{ID: "msg-b", Content: "채널 B 메시지", Timestamp: "1718400000.000200", Meta: map[string]string{"channel": "channel-b"}},
+	}
+
+	got, err := sc.Chunk(context.Background(), "slack", docs)
+	if err != nil {
+		t.Fatalf("Chunk failed: %v", err)
+	}
+
+	// Different channels → separate windows
+	windowIDs := make(map[string]bool)
+	for _, c := range got {
+		windowIDs[c.DocID] = true
+	}
+	if len(windowIDs) < 2 {
+		t.Errorf("different channels should create separate windows, got %d unique DocIDs", len(windowIDs))
 	}
 }
 

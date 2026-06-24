@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -132,15 +133,36 @@ func (li *LinearIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) 
 		structEdges = append(structEdges, BuildIssueEdges(iss)...)
 	}
 
-	// 7. Build source docs from issue descriptions for chunking
+	// 7. Build source docs from issue descriptions + comments for chunking
 	var sourceDocs []chunk.SourceDoc
 	for _, iss := range issues {
-		if iss.Description == "" {
+		var contentParts []string
+		if iss.Title != "" {
+			contentParts = append(contentParts, iss.Title)
+		}
+		if iss.Description != "" {
+			contentParts = append(contentParts, iss.Description)
+		}
+		// Fetch comments for this issue
+		comments, err := li.client.GetComments(ctx, iss.ID)
+		if err != nil {
+			log.Printf("[linear] Warning: could not fetch comments for issue %s: %v", iss.ID, err)
+		} else {
+			for _, c := range comments {
+				author := c.User.DisplayName
+				if author == "" {
+					author = c.User.Name
+				}
+				contentParts = append(contentParts, fmt.Sprintf("[comment by %s] %s", author, c.Body))
+			}
+		}
+		content := strings.Join(contentParts, "\n\n")
+		if content == "" {
 			continue
 		}
 		sourceDocs = append(sourceDocs, chunk.SourceDoc{
 			ID:      fmt.Sprintf("linear-issue-%s", iss.ID),
-			Content: iss.Title + "\n\n" + iss.Description,
+			Content: content,
 			Meta: map[string]string{
 				"title":      iss.Title,
 				"state":      iss.State.Name,

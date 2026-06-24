@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/model"
@@ -20,7 +21,7 @@ type Extractor interface {
 type PipelineConfig struct {
 	// EmbedBatchSize is the number of chunks to embed in a single API call.
 	EmbedBatchSize int
-	// NERConcurrency limits parallel NER extraction goroutines.
+	// NERConcurrency limits parallel LLM extraction goroutines.
 	NERConcurrency int
 }
 
@@ -28,7 +29,7 @@ type PipelineConfig struct {
 func DefaultPipelineConfig() PipelineConfig {
 	return PipelineConfig{
 		EmbedBatchSize: 16,
-		NERConcurrency: 4,
+		NERConcurrency: 8,
 	}
 }
 
@@ -100,6 +101,8 @@ func (p *IngestPipeline) ProcessChunks(ctx context.Context, chunks []model.Chunk
 }
 
 // embedAndUpsertVDB embeds chunks in batches and upserts to VDB.
+// Uses content_hash-based incremental indexing: chunks with unchanged content skip re-embedding.
+// After upsert, marks all chunks as seen and sweeps stale ones.
 func (p *IngestPipeline) embedAndUpsertVDB(ctx context.Context, chunks []model.Chunk) (int, error) {
 	if p.VS == nil {
 		log.Printf("[pipeline] No VectorStore configured, skipping VDB upsert")
@@ -111,46 +114,87 @@ func (p *IngestPipeline) embedAndUpsertVDB(ctx context.Context, chunks []model.C
 		batchSize = 16
 	}
 
-	upserted := 0
-	for i := 0; i < len(chunks); i += batchSize {
-		end := i + batchSize
-		if end > len(chunks) {
-			end = len(chunks)
+	// Phase 1: Identify which chunks need embedding (content_hash changed)
+	var toEmbed []model.Chunk
+	skipped := 0
+	for i, c := range chunks {
+		hash := model.ContentHash(c.Content)
+		c.ContentHash = hash
+		if p.VS.HasMatchingHash(c.ChunkID, hash) {
+			skipped++
+			// Metadata-only update for unchanged chunks
+			if _, err := p.VS.UpsertWithHash(&c); err != nil {
+				log.Printf("[pipeline] VDB metadata update chunk %s failed: %v", c.ChunkID, err)
+			}
+		} else {
+			toEmbed = append(toEmbed, c)
 		}
-		batch := chunks[i:end]
+		_ = i
+	}
+	log.Printf("[pipeline] VDB: %d chunks to embed, %d skipped (hash match)", len(toEmbed), skipped)
 
-		// Collect texts for embedding
+	// Phase 2: Batch embed new/changed chunks
+	embedded := 0
+	for i := 0; i < len(toEmbed); i += batchSize {
+		end := i + batchSize
+		if end > len(toEmbed) {
+			end = len(toEmbed)
+		}
+		batch := toEmbed[i:end]
+
 		texts := make([]string, len(batch))
 		for j, c := range batch {
 			texts[j] = c.Content
 		}
 
-		// Call embedding API
 		embeddings, err := p.VS.Embed(texts)
 		if err != nil {
 			log.Printf("[pipeline] Embed batch %d-%d failed: %v", i, end, err)
 			continue
 		}
 
-		// Upsert each chunk with its embedding
 		for j, c := range batch {
 			if j < len(embeddings) && len(embeddings[j]) > 0 {
 				c.Embedding = embeddings[j]
 			}
-			if err := p.VS.Upsert(&c); err != nil {
+			if _, err := p.VS.UpsertWithHash(&c); err != nil {
 				log.Printf("[pipeline] VDB upsert chunk %s failed: %v", c.ChunkID, err)
 				continue
 			}
-			upserted++
+			embedded++
 		}
 
-		log.Printf("[pipeline] Embedded + upserted batch %d-%d (%d chunks)", i, end, upserted)
+		log.Printf("[pipeline] Embedded + upserted batch %d-%d (%d chunks)", i, end, embedded)
 	}
 
+	// Phase 3: Mark seen + sweep stale
+	seenToken := fmt.Sprintf("ingest-%d", time.Now().UnixNano())
+	chunkIDs := make([]string, len(chunks))
+	for i, c := range chunks {
+		chunkIDs[i] = c.ChunkID
+	}
+	if err := p.VS.MarkSeen(chunkIDs, seenToken); err != nil {
+		log.Printf("[pipeline] MarkSeen failed: %v", err)
+	}
+
+	// Determine source from chunks (all should have same source)
+	if len(chunks) > 0 {
+		source := chunks[0].Source
+		if deleted, err := p.VS.SweepUnseen(source, seenToken); err != nil {
+			log.Printf("[pipeline] SweepUnseen failed: %v", err)
+		} else if deleted > 0 {
+			log.Printf("[pipeline] Swept %d stale chunks for source %s", deleted, source)
+		}
+	}
+
+	upserted := embedded + skipped
+	log.Printf("[pipeline] VDB upsert complete: %d embedded, %d skipped, %d total", embedded, skipped, upserted)
 	return upserted, nil
 }
 
-// extractAndUpsertKG runs NER on chunk contents and upserts entities to KG.
+// extractAndUpsertKG runs single-pass entity+relation extraction on each chunk
+// using an LLM (LightRAG-style). One chunk = one LLM call.
+// No co-occurrence, no pair-based extraction, no multi-phase pipeline.
 func (p *IngestPipeline) extractAndUpsertKG(ctx context.Context, chunks []model.Chunk) (int, int, error) {
 	if p.NER == nil || p.GS == nil {
 		log.Printf("[pipeline] No NER or GraphStore configured, skipping KG extraction")
@@ -159,52 +203,49 @@ func (p *IngestPipeline) extractAndUpsertKG(ctx context.Context, chunks []model.
 
 	concurrency := p.Config.NERConcurrency
 	if concurrency <= 0 {
-		concurrency = 4
+		concurrency = 8
 	}
 
-	// Worker pool for NER extraction
-	type nerResult struct {
-		nodes []model.Node
-		edges []model.Edge
-		err   error
+	type kgResult struct {
+		chunkIdx int
+		nodes    []model.Node
+		edges    []model.Edge
+		err      error
 	}
 
-	results := make(chan nerResult, len(chunks))
-	jobs := make(chan model.Chunk, len(chunks))
+	results := make(chan kgResult, len(chunks))
+	jobs := make(chan int, len(chunks))
 
-	// Start workers
 	var wg sync.WaitGroup
 	for w := 0; w < concurrency; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for c := range jobs {
+			for i := range jobs {
+				c := chunks[i]
 				nodes, edges, err := p.NER.Extract(ctx, c.Content, c.Source)
-				results <- nerResult{nodes: nodes, edges: edges, err: err}
+				results <- kgResult{chunkIdx: i, nodes: nodes, edges: edges, err: err}
 			}
 		}()
 	}
 
-	// Send jobs
 	go func() {
-		for _, c := range chunks {
-			jobs <- c
+		for i := range chunks {
+			jobs <- i
 		}
 		close(jobs)
 	}()
 
-	// Close results channel when all workers done
 	go func() {
 		wg.Wait()
 		close(results)
 	}()
 
-	// Collect results and upsert
 	totalNodes := 0
 	totalEdges := 0
 	for res := range results {
 		if res.err != nil {
-			log.Printf("[pipeline] NER extraction error: %v", res.err)
+			log.Printf("[pipeline] KG extraction error: %v", res.err)
 			continue
 		}
 		for _, n := range res.nodes {
@@ -223,6 +264,7 @@ func (p *IngestPipeline) extractAndUpsertKG(ctx context.Context, chunks []model.
 		}
 	}
 
+	log.Printf("[pipeline] KG done: %d nodes, %d edges from %d chunks", totalNodes, totalEdges, len(chunks))
 	return totalNodes, totalEdges, nil
 }
 

@@ -4,7 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/model"
@@ -19,6 +23,18 @@ type SlackIngestResult struct {
 	NodesUpserted   int
 	EdgesUpserted   int
 	Errors          int
+}
+
+// channelResult holds the output of processing a single channel.
+type channelResult struct {
+	channelNode model.Node
+	convNodes   []model.Node
+	convEdges   []model.Edge
+	sourceDocs  []chunk.SourceDoc
+	userNodes   []model.Node
+	msgCount    int
+	convCount   int
+	errCount    int
 }
 
 // SlackIngester fetches data from Slack and inserts it into the KG.
@@ -86,161 +102,70 @@ func (si *SlackIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) (
 	result.UsersFetched = len(userCache)
 	log.Printf("[slack] Cached %d users", len(userCache))
 
-	// Collect structured nodes (channels, users) and source docs for chunking
+	// 4. Per-channel processing — parallel worker pool
+	const numWorkers = 5 // concurrent channel fetchers (Slack Tier 3: ~50 req/min)
+
+	results := make(chan channelResult, len(channels))
+	chChan := make(chan SlackChannel, len(channels))
+
+	// Feed channels into the work channel
+	for _, ch := range channels {
+		chChan <- ch
+	}
+	close(chChan)
+
+	// Launch workers
+	var wg sync.WaitGroup
+	for w := 0; w < numWorkers; w++ {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			for ch := range chChan {
+				cr := si.processChannel(ctx, ch, userCache)
+				results <- cr
+			}
+		}(w)
+	}
+
+	// Close results channel after all workers finish
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	// Collect results
 	var structNodes []model.Node
 	var structEdges []model.Edge
 	var sourceDocs []chunk.SourceDoc
 	userNodesSeen := make(map[string]bool)
-
-	// 4. Per-channel processing
 	totalMessages := 0
-	for _, ch := range channels {
-		// For DMs, build a readable channel name from the other user's real name
-		channelName := ch.Name
-		if ch.IsIM && channelName == "" {
-			channelName = "dm-" + ch.ID
-			if otherUser, ok := userCache[ch.User]; ok {
-				dn := otherUser.RealName
-				if dn == "" {
-					dn = otherUser.Name
-				}
-				channelName = "dm-" + dn
-			}
-			// Set ch.Name so MapSlackChannelToNode uses the resolved name
-			ch.Name = channelName
-		}
-		if ch.IsMPIM && channelName == "" {
-			channelName = "mpim-" + ch.ID
-			ch.Name = channelName
-		}
+	totalConversations := 0
 
-		log.Printf("[slack] Processing channel: %s (%s)", channelName, ch.ID)
+	for cr := range results {
+		// Channel node
+		structNodes = append(structNodes, cr.channelNode)
 
-		// Resolve oldest watermark for incremental mode
-		oldest := ""
-		if si.incremental && si.graphStore != nil {
-			wm, err := si.graphStore.GetWatermark("slack", ch.ID)
-			if err != nil {
-				log.Printf("[slack] Warning: could not get watermark for %s: %v", ch.ID, err)
-			} else if wm != "" {
-				oldest = wm
-				log.Printf("[slack] Incremental mode: channel %s oldest=%s", channelName, oldest)
+		// User nodes (deduped)
+		for _, un := range cr.userNodes {
+			if !userNodesSeen[un.NodeID] {
+				structNodes = append(structNodes, un)
+				userNodesSeen[un.NodeID] = true
 			}
 		}
 
-		// a. GetAllChannelHistory — fetch messages (limit + oldest applied)
-		msgs, err := si.client.GetAllChannelHistory(ctx, ch.ID, si.limit, oldest)
-		if err != nil {
-			log.Printf("[slack] Error fetching history for channel %s: %v", ch.ID, err)
-			result.Errors++
-			continue
-		}
+		// Conversation nodes + edges
+		structNodes = append(structNodes, cr.convNodes...)
+		structEdges = append(structEdges, cr.convEdges...)
+		sourceDocs = append(sourceDocs, cr.sourceDocs...)
 
-		// b. Collect thread replies for non-bot messages with thread_ts
-		var threadMsgs []SlackMessage
-		for _, msg := range msgs {
-			if shouldSkipMessage(msg) {
-				continue
-			}
-			if msg.ThreadTS != "" && msg.TS != msg.ThreadTS && msg.SubType != "bot_message" {
-				replies, err := si.client.GetThreadReplies(ctx, ch.ID, msg.ThreadTS)
-				if err != nil {
-					log.Printf("[slack] Error fetching thread replies for %s/%s: %v", ch.ID, msg.ThreadTS, err)
-					result.Errors++
-					continue
-				}
-				threadMsgs = append(threadMsgs, replies...)
-			}
-		}
-
-		// Merge thread replies into messages (dedupe by TS)
-		msgMap := make(map[string]SlackMessage)
-		for _, msg := range msgs {
-			if !shouldSkipMessage(msg) {
-				msgMap[msg.TS] = msg
-			}
-		}
-		for _, tm := range threadMsgs {
-			if !shouldSkipMessage(tm) {
-				if _, exists := msgMap[tm.TS]; !exists {
-					msgMap[tm.TS] = tm
-				}
-			}
-		}
-
-		// Rebuild message slice from map
-		var validMsgs []SlackMessage
-		for _, msg := range msgMap {
-			validMsgs = append(validMsgs, msg)
-		}
-		totalMessages += len(validMsgs)
-
-		// Update watermark for this channel with the latest message TS
-		if si.incremental && si.graphStore != nil && len(validMsgs) > 0 {
-			latestTS := findLatestTS(validMsgs)
-			if latestTS != "" {
-				if err := si.graphStore.SetWatermark("slack", ch.ID, latestTS); err != nil {
-					log.Printf("[slack] Warning: could not set watermark for %s: %v", ch.ID, err)
-				} else {
-					log.Printf("[slack] Updated watermark for %s: %s", channelName, latestTS)
-				}
-			}
-		}
-
-		// c. Channel node (structured metadata)
-		channelNode := MapSlackChannelToNode(ch)
-		structNodes = append(structNodes, channelNode)
-		channelNodeID := channelNode.NodeID
-
-		// d. User nodes from cache (deduped across channels)
-		for _, msg := range validMsgs {
-			userID := msg.User
-			if userID == "" {
-				continue
-			}
-			if !userNodesSeen[userID] {
-				user, ok := userCache[userID]
-				if ok {
-					structNodes = append(structNodes, MapSlackUserToNode(user))
-					userNodesSeen[userID] = true
-				}
-			}
-		}
-
-		// e. Build source docs from messages for chunking → VDB+KG pipeline
-		for _, msg := range validMsgs {
-			authorName := ""
-			if user, ok := userCache[msg.User]; ok {
-				authorName = user.RealName
-				if authorName == "" {
-					authorName = user.Name
-				}
-			}
-
-			sourceURI := fmt.Sprintf("https://slack.com/channels/%s/p%s", ch.ID, strings.ReplaceAll(msg.TS, ".", ""))
-			sourceDocs = append(sourceDocs, chunk.SourceDoc{
-				ID:      slackNodeID("message", msg.TS),
-				Content: msg.Text,
-				Meta: map[string]string{
-					"channel":    channelName,
-					"author":     authorName,
-					"source_uri": sourceURI,
-				},
-			})
-
-			// f. Structured edges: posted_in, authored_by
-			authorNodeID := ""
-			if msg.User != "" {
-				authorNodeID = slackNodeID("user", msg.User)
-			}
-			msgEdges := BuildSlackMessageEdges(msg, channelNodeID, authorNodeID)
-			structEdges = append(structEdges, msgEdges...)
-		}
+		totalMessages += cr.msgCount
+		totalConversations += cr.convCount
+		result.Errors += cr.errCount
 	}
 
 	result.MessagesFetched = totalMessages
-	log.Printf("[slack] Generated %d structured nodes, %d edges, %d source docs",
-		len(structNodes), len(structEdges), len(sourceDocs))
+	log.Printf("[slack] %d messages → %d conversation windows, %d structured nodes, %d edges, %d source docs",
+		totalMessages, totalConversations, len(structNodes), len(structEdges), len(sourceDocs))
 
 	// 5. Dry-run check
 	if si.dryRun {
@@ -377,4 +302,250 @@ func findLatestTS(msgs []SlackMessage) string {
 		}
 	}
 	return latest
+}
+
+// conversationWindowSeconds is the max gap between messages in the same conversation.
+const conversationWindowSeconds = 300 // 5 minutes
+
+// conversationWindowMaxChars is the max combined text length of a conversation window.
+const conversationWindowMaxChars = 3000
+
+// buildConversationWindows groups sorted messages into conversation windows.
+// A new window starts when the time gap exceeds conversationWindowSeconds
+// or the projected window size exceeds conversationWindowMaxChars.
+// Messages must be pre-sorted by TS ascending.
+func buildConversationWindows(msgs []SlackMessage, channelID string) [][]SlackMessage {
+	if len(msgs) == 0 {
+		return nil
+	}
+
+	var windows [][]SlackMessage
+	current := []SlackMessage{msgs[0]}
+
+	for i := 1; i < len(msgs); i++ {
+		msg := msgs[i]
+		shouldSplit := false
+
+		// Check time gap
+		prevTS := current[len(current)-1].TS
+		if prevTS != "" && msg.TS != "" {
+			prevTime, err1 := parseSlackTSToTime(prevTS)
+			nextTime, err2 := parseSlackTSToTime(msg.TS)
+			if err1 == nil && err2 == nil {
+				gap := nextTime.Sub(prevTime).Seconds()
+				if gap > float64(conversationWindowSeconds) {
+					shouldSplit = true
+				}
+			}
+		}
+
+		// Check projected size
+		projected := 0
+		for _, m := range current {
+			projected += len(m.Text) + 1
+		}
+		projected += len(msg.Text) + 1
+		if projected > conversationWindowMaxChars {
+			shouldSplit = true
+		}
+
+		if shouldSplit {
+			windows = append(windows, current)
+			current = []SlackMessage{msg}
+		} else {
+			current = append(current, msg)
+		}
+	}
+	windows = append(windows, current)
+
+	return windows
+}
+
+// parseSlackTSToTime converts a Slack TS string (e.g. "1234567890.123456") to time.Time.
+func parseSlackTSToTime(ts string) (time.Time, error) {
+	parts := strings.SplitN(ts, ".", 2)
+	secs, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	micros := int64(0)
+	if len(parts) > 1 {
+		microStr := parts[1]
+		if len(microStr) > 6 {
+			microStr = microStr[:6]
+		}
+		micros, err = strconv.ParseInt(microStr, 10, 64)
+		if err != nil {
+			return time.Time{}, err
+		}
+		for i := len(parts[1]); i < 6; i++ {
+			micros *= 10
+		}
+	}
+	return time.Unix(secs, micros*1000), nil
+}
+
+// processChannel processes a single channel: fetch history, build conversation windows,
+// generate nodes/edges/source docs. Called by worker goroutines.
+func (si *SlackIngester) processChannel(ctx context.Context, ch SlackChannel, userCache map[string]SlackUser) channelResult {
+	var cr channelResult
+
+	// For DMs, build a readable channel name from the other user's real name
+	channelName := ch.Name
+	if ch.IsIM && channelName == "" {
+		channelName = "dm-" + ch.ID
+		if otherUser, ok := userCache[ch.User]; ok {
+			dn := otherUser.RealName
+			if dn == "" {
+				dn = otherUser.Name
+			}
+			channelName = "dm-" + dn
+		}
+		ch.Name = channelName
+	}
+	if ch.IsMPIM && channelName == "" {
+		channelName = "mpim-" + ch.ID
+		ch.Name = channelName
+	}
+
+	log.Printf("[slack] Processing channel: %s (%s)", channelName, ch.ID)
+
+	// Resolve oldest watermark for incremental mode
+	oldest := ""
+	if si.incremental && si.graphStore != nil {
+		wm, err := si.graphStore.GetWatermark("slack", ch.ID)
+		if err != nil {
+			log.Printf("[slack] Warning: could not get watermark for %s: %v", ch.ID, err)
+		} else if wm != "" {
+			oldest = wm
+			log.Printf("[slack] Incremental mode: channel %s oldest=%s", channelName, oldest)
+		}
+	}
+
+	// a. GetAllChannelHistory — fetch messages (limit + oldest applied)
+	msgs, err := si.client.GetAllChannelHistory(ctx, ch.ID, si.limit, oldest)
+	if err != nil {
+		log.Printf("[slack] Error fetching history for channel %s: %v", ch.ID, err)
+		cr.errCount = 1
+		return cr
+	}
+
+	// b. Collect thread replies for non-bot messages with thread_ts
+	var threadMsgs []SlackMessage
+	for _, msg := range msgs {
+		if shouldSkipMessage(msg) {
+			continue
+		}
+		if msg.ThreadTS != "" && msg.TS != msg.ThreadTS && msg.SubType != "bot_message" {
+			replies, err := si.client.GetThreadReplies(ctx, ch.ID, msg.ThreadTS)
+			if err != nil {
+				log.Printf("[slack] Error fetching thread replies for %s/%s: %v", ch.ID, msg.ThreadTS, err)
+				cr.errCount++
+				continue
+			}
+			threadMsgs = append(threadMsgs, replies...)
+		}
+	}
+
+	// Merge thread replies into messages (dedupe by TS)
+	msgMap := make(map[string]SlackMessage)
+	for _, msg := range msgs {
+		if !shouldSkipMessage(msg) {
+			msgMap[msg.TS] = msg
+		}
+	}
+	for _, tm := range threadMsgs {
+		if !shouldSkipMessage(tm) {
+			if _, exists := msgMap[tm.TS]; !exists {
+				msgMap[tm.TS] = tm
+			}
+		}
+	}
+
+	// Rebuild message slice from map and sort by TS
+	var validMsgs []SlackMessage
+	for _, msg := range msgMap {
+		validMsgs = append(validMsgs, msg)
+	}
+	sort.Slice(validMsgs, func(i, j int) bool {
+		return validMsgs[i].TS < validMsgs[j].TS
+	})
+	cr.msgCount = len(validMsgs)
+
+	// Update watermark for this channel with the latest message TS
+	if si.incremental && si.graphStore != nil && len(validMsgs) > 0 {
+		latestTS := findLatestTS(validMsgs)
+		if latestTS != "" {
+			if err := si.graphStore.SetWatermark("slack", ch.ID, latestTS); err != nil {
+				log.Printf("[slack] Warning: could not set watermark for %s: %v", ch.ID, err)
+			} else {
+				log.Printf("[slack] Updated watermark for %s: %s", channelName, latestTS)
+			}
+		}
+	}
+
+	// c. Channel node (structured metadata)
+	cr.channelNode = MapSlackChannelToNode(ch)
+	channelNodeID := cr.channelNode.NodeID
+
+	// d. User nodes from cache (deduped — worker returns all, main goroutine dedupes)
+	localUserSeen := make(map[string]bool)
+	for _, msg := range validMsgs {
+		userID := msg.User
+		if userID == "" || localUserSeen[userID] {
+			continue
+		}
+		localUserSeen[userID] = true
+		user, ok := userCache[userID]
+		if ok {
+			cr.userNodes = append(cr.userNodes, MapSlackUserToNode(user))
+		}
+	}
+
+	// e. Build conversation windows from valid messages
+	windows := buildConversationWindows(validMsgs, ch.ID)
+	cr.convCount = len(windows)
+
+	for winIdx, win := range windows {
+		// Conversation node
+		convNode := MapSlackConversationToNode(win, ch, channelName, winIdx)
+		cr.convNodes = append(cr.convNodes, convNode)
+
+		// Conversation edges (posted_in, authored_by, mentions)
+		convEdges := BuildSlackConversationEdges(win, ch, channelNodeID, userCache)
+		cr.convEdges = append(cr.convEdges, convEdges...)
+
+		// Build source doc for this conversation window → VDB + NER pipeline
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("[채널: %s] ", channelName))
+		for i, msg := range win {
+			if i > 0 {
+				sb.WriteString("\n")
+			}
+			authorName := ""
+			if user, ok := userCache[msg.User]; ok {
+				authorName = user.RealName
+				if authorName == "" {
+					authorName = user.Name
+				}
+			}
+			if authorName == "" {
+				authorName = msg.User
+			}
+			sb.WriteString(fmt.Sprintf("[%s] %s", authorName, msg.Text))
+		}
+
+		sourceURI := fmt.Sprintf("slack://conversation/%s/%s", ch.ID, win[0].TS)
+		cr.sourceDocs = append(cr.sourceDocs, chunk.SourceDoc{
+			ID:        convNode.NodeID,
+			Content:   sb.String(),
+			Timestamp: win[0].TS,
+			Meta: map[string]string{
+				"channel":    channelName,
+				"source_uri": sourceURI,
+			},
+		})
+	}
+
+	return cr
 }

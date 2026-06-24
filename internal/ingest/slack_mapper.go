@@ -311,3 +311,115 @@ func BuildSlackChannelEdges(ch SlackChannel, memberIDs []string) []model.Edge {
 
 	return edges
 }
+
+// --- Conversation (window) node + edges ---
+
+// MapSlackConversationToNode converts a conversation window to a KG Node.
+// win is the slice of messages in the window, ch is the channel, channelName is the display name.
+func MapSlackConversationToNode(win []SlackMessage, ch SlackChannel, channelName string, windowIndex int) model.Node {
+	firstTS := win[0].TS
+	lastTS := win[len(win)-1].TS
+	nodeID := slackNodeID("conversation", ch.ID+":"+firstTS)
+
+	// Collect unique authors
+	authors := make(map[string]bool)
+	for _, msg := range win {
+		if msg.User != "" {
+			authors[msg.User] = true
+		}
+	}
+
+	startTime := slackTSToTime(firstTS)
+	endTime := slackTSToTime(lastTS)
+
+	desc := fmt.Sprintf("[%s] 대화 (메시지 %d건, 참여자 %d명, %s~%s)",
+		channelName, len(win), len(authors), startTime, endTime)
+
+	sourceURI := fmt.Sprintf("slack://conversation/%s/%s", ch.ID, firstTS)
+
+	prov := map[string]any{
+		"channel":      ch.ID,
+		"channelName":  channelName,
+		"firstTS":      firstTS,
+		"lastTS":       lastTS,
+		"messageCount": len(win),
+		"authorCount":  len(authors),
+		"windowIndex":  windowIndex,
+	}
+	provJSON, _ := json.Marshal(prov)
+
+	return model.Node{
+		NodeID:      nodeID,
+		EntityType:  "conversation",
+		Description: desc,
+		Source:      slackSource,
+		Category:    "",
+		Confidence:  slackConfidence,
+		Rank:        slackRank,
+		CreatedBy:   slackCreatedBy,
+		SourceURI:   sourceURI,
+		ValidFrom:   startTime,
+		ValidTo:     "",
+		Provenance:  string(provJSON),
+		Aliases:     []string{},
+		MergeCount:  0,
+	}
+}
+
+// BuildSlackConversationEdges creates edges for a conversation window.
+func BuildSlackConversationEdges(win []SlackMessage, ch SlackChannel, channelNodeID string, userCache map[string]SlackUser) []model.Edge {
+	var edges []model.Edge
+	convNodeID := slackNodeID("conversation", ch.ID+":"+win[0].TS)
+	validFrom := slackTSToTime(win[0].TS)
+	sourceURI := fmt.Sprintf("slack://conversation/%s/%s", ch.ID, win[0].TS)
+
+	// posted_in — conversation → channel
+	if channelNodeID != "" {
+		edges = append(edges, slackNewEdge(
+			convNodeID, channelNodeID, "posted_in",
+			fmt.Sprintf("Conversation in channel %s", ch.Name),
+			sourceURI, validFrom,
+		))
+	}
+
+	// authored_by — conversation → each unique author
+	authorsSeen := make(map[string]bool)
+	for _, msg := range win {
+		if msg.User == "" || authorsSeen[msg.User] {
+			continue
+		}
+		authorsSeen[msg.User] = true
+		authorNodeID := slackNodeID("user", msg.User)
+		authorName := msg.User
+		if user, ok := userCache[msg.User]; ok {
+			authorName = user.RealName
+			if authorName == "" {
+				authorName = user.Name
+			}
+		}
+		edges = append(edges, slackNewEdge(
+			convNodeID, authorNodeID, "authored_by",
+			fmt.Sprintf("Conversation authored by %s", authorName),
+			sourceURI, validFrom,
+		))
+	}
+
+	// mentions — conversation → mentioned users (deduped)
+	mentionedSeen := make(map[string]bool)
+	for _, msg := range win {
+		for _, uid := range parseMentions(msg.Text) {
+			if mentionedSeen[uid] {
+				continue
+			}
+			mentionedSeen[uid] = true
+			mentionedNodeID := slackNodeID("user", uid)
+			edges = append(edges, slackNewEdge(
+				convNodeID, mentionedNodeID, "mentions",
+				fmt.Sprintf("Conversation mentions user %s", uid),
+				sourceURI, validFrom,
+			))
+		}
+	}
+
+	return edges
+}

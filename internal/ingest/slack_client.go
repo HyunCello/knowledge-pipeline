@@ -22,25 +22,37 @@ const (
 )
 
 // SlackClient is a REST API client for Slack Web API.
+// Includes a self-throttle to stay under Slack Tier 3 rate limits (~50 req/min).
 type SlackClient struct {
 	apiToken   string
 	httpClient *http.Client
+	throttle   *time.Ticker
 }
 
 // NewSlackClient creates a new Slack API client.
 func NewSlackClient(apiToken string) *SlackClient {
+	// 1.2s per request = ~50 req/min, just under Slack Tier 3 limit
 	return &SlackClient{
 		apiToken: apiToken,
 		httpClient: &http.Client{
 			Timeout: slackTimeout,
 		},
+		throttle: time.NewTicker(1200 * time.Millisecond),
 	}
 }
 
 // doRequest performs a Slack Web API request with retry and 429 Retry-After handling.
+// Self-throttles to ~50 req/min to avoid hitting 429.
 func (c *SlackClient) doRequest(ctx context.Context, method, path string, body interface{}) ([]byte, error) {
 	var lastErr error
 	for attempt := 0; attempt < slackMaxRetry; attempt++ {
+		// Self-throttle: wait for ticker before each request
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-c.throttle.C:
+		}
+
 		if attempt > 0 {
 			backoff := slackInitBackoff * time.Duration(math.Pow(2, float64(attempt-1)))
 			log.Printf("[slack] Retrying in %v (attempt %d/%d)", backoff, attempt+1, slackMaxRetry)

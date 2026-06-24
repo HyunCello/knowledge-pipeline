@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/hyuncello/kg/internal/chunk"
@@ -116,16 +117,34 @@ func (ni *NotionIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) 
 		structEdges = append(structEdges, BuildPageEdges(page)...)
 	}
 
-	// Build source docs from page properties for chunking (VDB)
+	// Build source docs from page properties + block content for chunking (VDB)
 	var sourceDocs []chunk.SourceDoc
 	for _, page := range allPages {
 		title := getTitle(page)
 		if title == "" {
 			continue
 		}
+
+		// Fetch page block content
+		var contentParts []string
+		contentParts = append(contentParts, title)
+
+		blocks, err := ni.client.GetBlockChildren(ctx, page.ID, 200)
+		if err != nil {
+			log.Printf("[notion] Warning: could not fetch blocks for page %s: %v", page.ID[:8], err)
+		} else {
+			for _, b := range blocks {
+				// Extract text from block based on type
+				if text := extractBlockText(b); text != "" {
+					contentParts = append(contentParts, text)
+				}
+			}
+		}
+
+		content := strings.Join(contentParts, "\n\n")
 		sourceDocs = append(sourceDocs, chunk.SourceDoc{
 			ID:      page.ID,
-			Content: title,
+			Content: content,
 			Meta: map[string]string{
 				"title":      title,
 				"source_uri": page.URL,
@@ -183,4 +202,37 @@ func (ni *NotionIngester) Ingest(ctx context.Context, pipeline *IngestPipeline) 
 	}
 
 	return result, nil
+}
+
+// extractBlockText extracts plain text from a Notion block.
+// Notion API returns block content under a key matching the block type,
+// e.g. {"type": "paragraph", "paragraph": {"rich_text": [...]}}
+// Since our struct flattens rich_text, we use that. For types without
+// rich_text (like divider, table_of_contents), return empty.
+func extractBlockText(b NotionBlock) string {
+	// Rich text blocks: paragraph, heading_1/2/3, bulleted_list_item, numbered_list_item, toggle, quote, callout
+	if len(b.RichText) > 0 {
+		var parts []string
+		for _, rt := range b.RichText {
+			if rt.PlainText != "" {
+				parts = append(parts, rt.PlainText)
+			}
+		}
+		return strings.Join(parts, "")
+	}
+	// Caption-only blocks (image, embed, etc.)
+	if len(b.Caption) > 0 {
+		var parts []string
+		for _, rt := range b.Caption {
+			if rt.PlainText != "" {
+				parts = append(parts, rt.PlainText)
+			}
+		}
+		return strings.Join(parts, "")
+	}
+	// Code blocks, etc. may have plain_text
+	if b.PlainText != "" {
+		return b.PlainText
+	}
+	return ""
 }

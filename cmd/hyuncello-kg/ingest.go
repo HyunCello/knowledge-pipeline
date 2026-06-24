@@ -8,43 +8,39 @@ import (
 
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/chunk"
+	"github.com/hyuncello/kg/internal/extract"
 	"github.com/hyuncello/kg/internal/ingest"
-	"github.com/hyuncello/kg/internal/store"
 	"github.com/spf13/cobra"
 )
 
 // newPipeline creates an IngestPipeline with GraphStore + VectorStore.
 // Returns the pipeline, a cleanup function, or an error.
 func newPipeline(dbPath string, chunker chunk.SourceChunker) (*ingest.IngestPipeline, func(), error) {
+	cfg, err := config.Load("")
+	if err != nil {
+		return nil, nil, fmt.Errorf("load config: %w", err)
+	}
 	if dbPath == "" {
-		cfg, err := config.Load("")
-		if err != nil {
-			return nil, nil, fmt.Errorf("load config: %w", err)
-		}
 		dbPath = cfg.DBPath
 	}
 
-	gs, err := store.NewDuckDBGraphStore(dbPath)
+	gs, vs, cleanup, err := openStores(cfg, dbPath)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open graph store: %w", err)
+		return nil, nil, err
 	}
 
-	vs, err := store.NewDuckDBVectorStore(dbPath, "", "", "", 0)
-	if err != nil {
-		gs.Close()
-		return nil, nil, fmt.Errorf("open vector store: %w", err)
+	// Build LLM extractor for single-pass entity+relation extraction (LightRAG-style)
+	var ner ingest.Extractor
+	if cfg.LLM.APIBase != "" {
+		llm := extract.NewLLMExtractor(cfg.LLM.APIBase, cfg.LLM.Model, cfg.LLM.APIKey)
+		ner = ingest.NewLLMEntityRelationAdapter(llm)
 	}
 
 	pipeline := ingest.NewIngestPipeline(
-		gs, vs, nil, /* NER — TODO: wire up extract pipeline */
+		gs, vs, ner,
 		chunker,
 		ingest.DefaultPipelineConfig(),
 	)
-
-	cleanup := func() {
-		vs.Close()
-		gs.Close()
-	}
 
 	return pipeline, cleanup, nil
 }
@@ -59,15 +55,44 @@ func newIngestCmd() *cobra.Command {
 		flagLimit       int
 		flagDBPath      string
 		flagIncremental bool
+		flagTemplateDir string
+		flagFeed        string
+		flagOPML        string
+		flagDevblog     string
 	)
 
 	cmd := &cobra.Command{
 		Use:   "ingest",
-		Short: "Ingest external data into KG (Linear, Notion, Slack)",
+		Short: "Ingest external data into KG (Linear, Notion, Slack, RSS)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			source := flagIngestSrc
 			if source == "" {
 				source = "linear"
+			}
+
+			// Load templates from --template-dir (or config default) and log
+			// which template applies to the selected source. Templates are
+			// additive configuration — they do not change existing chunker
+			// behavior, but make chunking/metadata rules visible & editable.
+			tmplDir := flagTemplateDir
+			if tmplDir == "" {
+				if cfg, err := config.Load(""); err == nil && cfg.TemplatesDir != "" {
+					tmplDir = cfg.TemplatesDir
+				}
+			}
+			if tmplDir == "" {
+				tmplDir = expandHomeDefault("~/.hermes/plugins/hyuncello_kg/templates")
+			}
+			registry, err := ingest.LoadTemplates(tmplDir)
+			if err != nil {
+				return fmt.Errorf("load templates: %w", err)
+			}
+			if tmpl := registry.GetTemplate(source); tmpl != nil {
+				fmt.Printf("Template: %s (source=%s, chunk_size=%d, chunk_overlap=%d, fields=%d, hints=%d)\n",
+					tmpl.Name, tmpl.Source, tmpl.ChunkSize, tmpl.ChunkOverlap,
+					len(tmpl.Metadata.Fields), len(tmpl.EntityHints))
+			} else {
+				fmt.Printf("Template: none for source %q (using built-in chunker defaults)\n", source)
 			}
 
 			switch source {
@@ -78,13 +103,19 @@ func newIngestCmd() *cobra.Command {
 			case "slack":
 				channelIDs := parseCommaList(flagChannel)
 				return ingestSlack(cmd.Context(), channelIDs, flagDryRun, flagLimit, flagDBPath, flagIncremental)
+			case "kakao":
+				chatIDs := parseCommaList(flagChannel)
+				return ingestKakao(cmd.Context(), chatIDs, flagDryRun, flagLimit, flagDBPath, flagIncremental)
+			case "rss":
+				feedURLs := parseCommaList(flagFeed)
+				return ingestRSS(cmd.Context(), feedURLs, flagOPML, flagDevblog, flagDryRun, flagLimit, flagDBPath, flagIncremental)
 			default:
 				return fmt.Errorf("source %q not yet implemented", source)
 			}
 		},
 	}
 
-	cmd.Flags().StringVar(&flagIngestSrc, "source", "linear", "Data source: linear|notion|slack")
+	cmd.Flags().StringVar(&flagIngestSrc, "source", "linear", "Data source: linear|notion|slack|kakao|rss")
 	cmd.Flags().StringVar(&flagTeam, "team", ingest.DefaultTeamID, "Linear team ID")
 	cmd.Flags().StringVar(&flagDatabase, "database", "", "Notion database ID (default: both schedule and review DBs)")
 	cmd.Flags().StringVar(&flagChannel, "channel", "", "Slack channel IDs (comma-separated, empty = all)")
@@ -92,8 +123,24 @@ func newIngestCmd() *cobra.Command {
 	cmd.Flags().IntVar(&flagLimit, "limit", 0, "Limit number of items to fetch (0 = all)")
 	cmd.Flags().StringVar(&flagDBPath, "db", "", "Override DuckDB path")
 	cmd.Flags().BoolVar(&flagIncremental, "incremental", false, "Only fetch new data since last ingest (uses watermarks)")
+	cmd.Flags().StringVar(&flagTemplateDir, "template-dir", "", "Directory of YAML source templates (default: ~/.hermes/plugins/hyuncello_kg/templates)")
+	cmd.Flags().StringVar(&flagFeed, "feed", "", "RSS feed URLs (comma-separated)")
+	cmd.Flags().StringVar(&flagOPML, "opml", "", "OPML URL to fetch RSS feed URLs from (e.g. engineering-blogs OPML)")
+	cmd.Flags().StringVar(&flagDevblog, "devblog-yaml", "", "awesome-devblog YAML URL to fetch RSS feed URLs from")
 
 	return cmd
+}
+
+// expandHomeDefault expands a ~-prefixed path to the home directory.
+// Used for the template-dir default when config is unavailable.
+func expandHomeDefault(path string) string {
+	if len(path) > 0 && path[0] == '~' {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			return home + path[1:]
+		}
+	}
+	return path
 }
 
 // parseCommaList splits a comma-separated string into a trimmed slice.
@@ -126,7 +173,6 @@ func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, db
 	ingester := ingest.NewLinearIngester(apiKey, teamID, limit, dryRun)
 
 	// For incremental mode, open GraphStore early to enable watermark tracking
-	var gs *store.DuckDBGraphStore
 	if incremental && !dryRun {
 		cfg, err := config.Load("")
 		if err != nil {
@@ -136,11 +182,11 @@ func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, db
 		if effectiveDBPath == "" {
 			effectiveDBPath = cfg.DBPath
 		}
-		gs, err = store.NewDuckDBGraphStore(effectiveDBPath)
+		gs, cleanup, err := openGraphStoreOnly(cfg, effectiveDBPath)
 		if err != nil {
 			return fmt.Errorf("open graph store for watermark: %w", err)
 		}
-		defer gs.Close()
+		defer cleanup()
 		ingester.SetIncremental(gs)
 	}
 
@@ -194,7 +240,6 @@ func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, 
 	ingester := ingest.NewNotionIngester(apiKey, dbs, limit, dryRun)
 
 	// For incremental mode, open GraphStore early to enable watermark tracking
-	var gs *store.DuckDBGraphStore
 	if incremental && !dryRun {
 		cfg, err := config.Load("")
 		if err != nil {
@@ -204,11 +249,11 @@ func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, 
 		if effectiveDBPath == "" {
 			effectiveDBPath = cfg.DBPath
 		}
-		gs, err = store.NewDuckDBGraphStore(effectiveDBPath)
+		gs, cleanup, err := openGraphStoreOnly(cfg, effectiveDBPath)
 		if err != nil {
 			return fmt.Errorf("open graph store for watermark: %w", err)
 		}
-		defer gs.Close()
+		defer cleanup()
 		ingester.SetIncremental(gs)
 	}
 
@@ -271,7 +316,6 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 	ingester := ingest.NewSlackIngester(apiToken, channelIDs, limit, dryRun)
 
 	// For incremental mode, open GraphStore early to enable watermark tracking
-	var gs *store.DuckDBGraphStore
 	if incremental && !dryRun {
 		cfg, err := config.Load("")
 		if err != nil {
@@ -281,11 +325,11 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 		if effectiveDBPath == "" {
 			effectiveDBPath = cfg.DBPath
 		}
-		gs, err = store.NewDuckDBGraphStore(effectiveDBPath)
+		gs, cleanup, err := openGraphStoreOnly(cfg, effectiveDBPath)
 		if err != nil {
 			return fmt.Errorf("open graph store for watermark: %w", err)
 		}
-		defer gs.Close()
+		defer cleanup()
 		ingester.SetIncremental(gs)
 	}
 
@@ -341,6 +385,173 @@ func printSlackIngestResult(r *ingest.SlackIngestResult) {
 	fmt.Printf("  Users:     %d\n", r.UsersFetched)
 	fmt.Printf("  Nodes upserted:  %d\n", r.NodesUpserted)
 	fmt.Printf("  Edges upserted:  %d\n", r.EdgesUpserted)
+}
+
+func ingestKakao(ctx context.Context, chatIDs []string, dryRun bool, limit int, dbPath string, incremental bool) error {
+	// Resolve auth from KakaoTalk local DBs
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("get home dir: %w", err)
+	}
+
+	fmt.Printf("Ingest source: kakao\n")
+	fmt.Printf("  Resolving KakaoTalk auth...\n")
+
+	userID, uuid, dbFiles, err := ingest.ResolveAuth(homeDir)
+	if err != nil {
+		return fmt.Errorf("kakao auth: %w\n\nInstall KakaoTalk Mac app and log in first: https://www.kakao.com/talk/mac", err)
+	}
+
+	if len(chatIDs) > 0 {
+		fmt.Printf("  chats:   %s\n", strings.Join(chatIDs, ", "))
+	} else {
+		fmt.Printf("  chats:   all (default)\n")
+	}
+	fmt.Printf("  dry-run: %v\n", dryRun)
+	fmt.Printf("  incremental: %v\n", incremental)
+	fmt.Printf("  limit:   %d\n", limit)
+	fmt.Printf("  DB files: %d\n", len(dbFiles))
+	fmt.Println()
+
+	ingester := ingest.NewKakaoIngester(userID, uuid, dbFiles, chatIDs, limit, dryRun)
+
+	// For incremental mode, open GraphStore early
+	if incremental && !dryRun {
+		cfg, err := config.Load("")
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
+		effectiveDBPath := dbPath
+		if effectiveDBPath == "" {
+			effectiveDBPath = cfg.DBPath
+		}
+		gs, cleanup, err := openGraphStoreOnly(cfg, effectiveDBPath)
+		if err != nil {
+			return fmt.Errorf("open graph store for watermark: %w", err)
+		}
+		defer cleanup()
+		ingester.SetIncremental(gs)
+	}
+
+	if dryRun {
+		result, err := ingester.Ingest(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("kakao ingest: %w", err)
+		}
+		printKakaoIngestResult(result)
+		return nil
+	}
+
+	pipeline, cleanup, err := newPipeline(dbPath, chunk.NewKakaoChunker())
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	result, err := ingester.Ingest(ctx, pipeline)
+	if err != nil {
+		return fmt.Errorf("kakao ingest: %w", err)
+	}
+	printKakaoIngestResult(result)
+
+	return nil
+}
+
+func printKakaoIngestResult(r *ingest.KakaoIngestResult) {
+	fmt.Println()
+	fmt.Printf("Ingest complete:\n")
+	fmt.Printf("  Chats:    %d\n", r.ChatsFetched)
+	fmt.Printf("  Messages: %d\n", r.MessagesFetched)
+	fmt.Printf("  Users:    %d\n", r.UsersFetched)
+	fmt.Printf("  Nodes upserted:  %d\n", r.NodesUpserted)
+	fmt.Printf("  Edges upserted:  %d\n", r.EdgesUpserted)
+}
+
+func ingestRSS(ctx context.Context, feedURLs []string, opmlURL, devblogURL string, dryRun bool, limit int, dbPath string, incremental bool) error {
+	// If no feeds, OPML, or devblog YAML specified, use defaults.
+	if len(feedURLs) == 0 && opmlURL == "" && devblogURL == "" {
+		feedURLs = []string{
+			ingest.DefaultGeekNewsRSS,
+			ingest.DefaultHackerNewsRSS,
+			ingest.DefaultLobstersRSS,
+		}
+	}
+
+	ingester := ingest.NewRSSIngester(feedURLs, limit, dryRun)
+	if opmlURL != "" {
+		ingester.SetOPMLURL(opmlURL)
+	}
+	if devblogURL != "" {
+		ingester.SetDevblogYAMLURL(devblogURL)
+	}
+
+	// For incremental mode, open GraphStore early to enable watermark tracking
+	if incremental && !dryRun {
+		cfg, err := config.Load("")
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
+		effectiveDBPath := dbPath
+		if effectiveDBPath == "" {
+			effectiveDBPath = cfg.DBPath
+		}
+		gs, cleanup, err := openGraphStoreOnly(cfg, effectiveDBPath)
+		if err != nil {
+			return fmt.Errorf("open graph store for watermark: %w", err)
+		}
+		defer cleanup()
+		ingester.SetIncremental(gs)
+	}
+
+	fmt.Printf("Ingest source: rss\n")
+	if len(feedURLs) > 0 {
+		fmt.Printf("  feeds:   %d explicit\n", len(feedURLs))
+	}
+	if opmlURL != "" {
+		fmt.Printf("  opml:    %s\n", opmlURL)
+	}
+	if devblogURL != "" {
+		fmt.Printf("  devblog: %s\n", devblogURL)
+	}
+	fmt.Printf("  dry-run: %v\n", dryRun)
+	fmt.Printf("  incremental: %v\n", incremental)
+	fmt.Printf("  limit:   %d (per feed)\n", limit)
+	fmt.Println()
+
+	if dryRun {
+		result, err := ingester.Ingest(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("rss ingest: %w", err)
+		}
+		printRSSIngestResult(result)
+		return nil
+	}
+
+	pipeline, cleanup, err := newPipeline(dbPath, chunk.NewRSSChunker())
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	result, err := ingester.Ingest(ctx, pipeline)
+	if err != nil {
+		return fmt.Errorf("rss ingest: %w", err)
+	}
+	printRSSIngestResult(result)
+
+	return nil
+}
+
+func printRSSIngestResult(r *ingest.RSSIngestResult) {
+	fmt.Println()
+	fmt.Printf("Ingest complete:\n")
+	fmt.Printf("  Feeds:   %d\n", r.FeedsFetched)
+	fmt.Printf("  Items:   %d\n", r.ItemsFetched)
+	fmt.Printf("  Authors: %d\n", r.AuthorsFetched)
+	fmt.Printf("  Nodes upserted:  %d\n", r.NodesUpserted)
+	fmt.Printf("  Edges upserted:  %d\n", r.EdgesUpserted)
+	fmt.Printf("  VDB chunks:      %d\n", r.VDBChunks)
+	fmt.Printf("  Errors:          %d\n", r.Errors)
 }
 
 // readEnvKeyValue reads a specific key from ~/.hermes/.env

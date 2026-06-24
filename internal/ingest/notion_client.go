@@ -178,9 +178,13 @@ type NotionStatus struct {
 
 // NotionBlock represents a Notion block (content element).
 type NotionBlock struct {
-	ID         string `json:"id"`
-	Type       string `json:"type"`
-	HasChildren bool  `json:"has_children"`
+	ID          string            `json:"id"`
+	Type        string            `json:"type"`
+	HasChildren bool              `json:"has_children"`
+	// Dynamic content fields — Notion returns block text under a key matching the type
+	RichText    []NotionRichText  `json:"rich_text,omitempty"`
+	Caption     []NotionRichText  `json:"caption,omitempty"`
+	PlainText   string            `json:"plain_text,omitempty"`
 }
 
 // NotionDatabase represents a Notion database.

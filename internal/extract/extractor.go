@@ -2,9 +2,10 @@ package extract
 
 // ExtractResult is the output of entity extraction.
 type ExtractResult struct {
-	Entities []Entity `json:"entities"`
-	Method   string   `json:"method"` // "pipeline" | "mecab" | "kiwi" | "gliner" | "llm"
-	Count    int      `json:"count"`
+	Entities   []Entity    `json:"entities"`
+	Relations  []Relation  `json:"relations,omitempty"`
+	Method     string      `json:"method"` // "pipeline" | "mecab" | "kiwi" | "gliner" | "llm"
+	Count      int         `json:"count"`
 }
 
 // Entity represents an extracted named entity.
@@ -21,4 +22,13 @@ type Entity struct {
 type Extractor interface {
 	Extract(text string) (*ExtractResult, error)
 	Name() string
+}
+
+// Relation represents an extracted relationship between two entities.
+type Relation struct {
+	Subject     string  `json:"subject"`
+	Predicate   string  `json:"predicate"`
+	Object      string  `json:"object"`
+	Description string  `json:"description"`
+	Confidence  float64 `json:"confidence"`
 }

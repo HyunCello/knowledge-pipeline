@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/hyuncello/kg/internal/ingest"
+	"github.com/hyuncello/kg/internal/ingest/linear"
 )
 
 func TestLinearDryRun(t *testing.T) {
@@ -14,9 +14,9 @@ func TestLinearDryRun(t *testing.T) {
 		t.Skip("LINEAR_API_KEY not set, skipping integration test")
 	}
 
-	ingester := ingest.NewLinearIngester(
+	ingester := linear.NewLinearIngester(
 		apiKey,
-		ingest.DefaultTeamID,
+		linear.DefaultTeamID,
 		3,    // limit: only fetch 3 issues for test
 		true, // dry-run
 	)

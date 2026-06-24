@@ -5,11 +5,11 @@ import (
 	"testing"
 
 	"github.com/hyuncello/kg/internal/model"
-	"github.com/hyuncello/kg/internal/store"
+	"github.com/hyuncello/kg/internal/store/duckdb"
 )
 
 // initTestSchema creates nodes and edges tables for testing.
-func initTestSchema(t *testing.T, gs *store.DuckDBGraphStore) {
+func initTestSchema(t *testing.T, gs *duckdb.GraphStore) {
 	t.Helper()
 
 	_, err := gs.DB().Exec(`
@@ -61,13 +61,13 @@ func initTestSchema(t *testing.T, gs *store.DuckDBGraphStore) {
 }
 
 // newTestGraphStore creates a DuckDBGraphStore with schema for testing.
-func newTestGraphStore(t *testing.T) *store.DuckDBGraphStore {
+func newTestGraphStore(t *testing.T) *duckdb.GraphStore {
 	t.Helper()
 
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "test_graph.duckdb")
 
-	gs, err := store.NewDuckDBGraphStore(dbPath)
+	gs, err := duckdb.NewGraphStore(dbPath)
 	if err != nil {
 		t.Fatalf("open duckdb: %v", err)
 	}

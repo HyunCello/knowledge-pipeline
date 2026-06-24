@@ -185,21 +185,6 @@ func findLatestJSON(dir string) (string, error) {
 
 // ─── Source-specific raw data types ──────────────────────────
 
-// SlackRawData is the on-disk format for cached Slack data.
-type SlackRawData struct {
-	FetchedAt   string              `json:"fetched_at"`
-	Channels    []SlackChannel      `json:"channels"`
-	Users       []SlackUser         `json:"users"`
-	ChannelMsgs []SlackChannelMsgs  `json:"channel_msgs"`
-}
-
-// SlackChannelMsgs holds messages for a single channel.
-type SlackChannelMsgs struct {
-	ChannelID   string         `json:"channel_id"`
-	ChannelName string         `json:"channel_name"`
-	Messages    []SlackMessage `json:"messages"`
-}
-
 // LinearRawData is the on-disk format for cached Linear data.
 type LinearRawData struct {
 	FetchedAt string          `json:"fetched_at"`

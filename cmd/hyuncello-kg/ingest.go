@@ -10,6 +10,11 @@ import (
 	"github.com/hyuncello/kg/internal/chunk"
 	"github.com/hyuncello/kg/internal/extract"
 	"github.com/hyuncello/kg/internal/ingest"
+	"github.com/hyuncello/kg/internal/ingest/kakao"
+	"github.com/hyuncello/kg/internal/ingest/linear"
+	"github.com/hyuncello/kg/internal/ingest/notion"
+	"github.com/hyuncello/kg/internal/ingest/rss"
+	"github.com/hyuncello/kg/internal/ingest/slack"
 	"github.com/spf13/cobra"
 )
 
@@ -121,7 +126,7 @@ func newIngestCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&flagIngestSrc, "source", "linear", "Data source: linear|notion|slack|kakao|rss")
-	cmd.Flags().StringVar(&flagTeam, "team", ingest.DefaultTeamID, "Linear team ID")
+	cmd.Flags().StringVar(&flagTeam, "team", linear.DefaultTeamID, "Linear team ID")
 	cmd.Flags().StringVar(&flagDatabase, "database", "", "Notion database ID (default: both schedule and review DBs)")
 	cmd.Flags().StringVar(&flagChannel, "channel", "", "Slack channel IDs (comma-separated, empty = all)")
 	cmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Fetch data only, do not write to DB")
@@ -177,7 +182,7 @@ func ingestLinear(ctx context.Context, teamID string, dryRun bool, limit int, db
 		return fmt.Errorf("LINEAR_API_KEY not set: export LINEAR_API_KEY or add to ~/.hermes/.env")
 	}
 
-	ingester := ingest.NewLinearIngester(apiKey, teamID, limit, dryRun)
+	ingester := linear.NewLinearIngester(apiKey, teamID, limit, dryRun)
 
 	// For incremental mode, open GraphStore early to enable watermark tracking
 	if incremental && !dryRun {
@@ -244,7 +249,7 @@ func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, 
 		dbs = []string{database}
 	}
 
-	ingester := ingest.NewNotionIngester(apiKey, dbs, limit, dryRun)
+	ingester := notion.NewNotionIngester(apiKey, dbs, limit, dryRun)
 
 	// For incremental mode, open GraphStore early to enable watermark tracking
 	if incremental && !dryRun {
@@ -299,7 +304,7 @@ func ingestNotion(ctx context.Context, database string, dryRun bool, limit int, 
 	return nil
 }
 
-func printIngestResult(r *ingest.IngestResult) {
+func printIngestResult(r *linear.IngestResult) {
 	fmt.Println()
 	fmt.Printf("Ingest complete:\n")
 	fmt.Printf("  Team:     fetched=%v\n", r.TeamFetched)
@@ -322,7 +327,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 	if fromRaw != "" {
 		fmt.Printf("Ingest source: slack (from raw: %s)\n", fromRaw)
 
-		var rawData ingest.SlackRawData
+		var rawData slack.RawData
 		if fromRaw == "latest" {
 			if err := rawStore.LoadSourceInto("slack", "", &rawData); err != nil {
 				return fmt.Errorf("load raw slack: %w", err)
@@ -343,7 +348,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 		fmt.Printf("  dry-run:    %v\n", dryRun)
 		fmt.Println()
 
-		ingester := ingest.NewSlackIngester("", channelIDs, limit, dryRun)
+		ingester := slack.NewIngester("", channelIDs, limit, dryRun)
 
 		if dryRun {
 			result, err := ingester.IngestFromRaw(ctx, nil, &rawData)
@@ -378,7 +383,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 			return fmt.Errorf("SLACK_USER_TOKEN not set")
 		}
 
-		ingester := ingest.NewSlackIngester(apiToken, channelIDs, limit, true)
+		ingester := slack.NewIngester(apiToken, channelIDs, limit, true)
 		ingester.SetRawStore(rawStore)
 
 		fmt.Printf("Fetch-only: slack\n")
@@ -414,7 +419,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 		return fmt.Errorf("SLACK_USER_TOKEN not set: export SLACK_USER_TOKEN or add to ~/.hermes/.env")
 	}
 
-	ingester := ingest.NewSlackIngester(apiToken, channelIDs, limit, dryRun)
+	ingester := slack.NewIngester(apiToken, channelIDs, limit, dryRun)
 	ingester.SetRawStore(rawStore)
 
 	// For incremental mode, open GraphStore early to enable watermark tracking
@@ -470,7 +475,7 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 	return nil
 }
 
-func printNotionIngestResult(r *ingest.NotionIngestResult) {
+func printNotionIngestResult(r *notion.NotionIngestResult) {
 	fmt.Println()
 	fmt.Printf("Ingest complete:\n")
 	fmt.Printf("  Schedule pages:  %d\n", r.SchedulePagesFetched)
@@ -479,7 +484,7 @@ func printNotionIngestResult(r *ingest.NotionIngestResult) {
 	fmt.Printf("  Edges upserted:  %d\n", r.EdgesUpserted)
 }
 
-func printSlackIngestResult(r *ingest.SlackIngestResult) {
+func printSlackIngestResult(r *slack.IngestResult) {
 	fmt.Println()
 	fmt.Printf("Ingest complete:\n")
 	fmt.Printf("  Channels:  %d\n", r.ChannelsFetched)
@@ -499,7 +504,7 @@ func ingestKakao(ctx context.Context, chatIDs []string, dryRun bool, limit int, 
 	fmt.Printf("Ingest source: kakao\n")
 	fmt.Printf("  Resolving KakaoTalk auth...\n")
 
-	userID, uuid, dbFiles, err := ingest.ResolveAuth(homeDir)
+	userID, uuid, dbFiles, err := kakao.ResolveAuth(homeDir)
 	if err != nil {
 		return fmt.Errorf("kakao auth: %w\n\nInstall KakaoTalk Mac app and log in first: https://www.kakao.com/talk/mac", err)
 	}
@@ -515,7 +520,7 @@ func ingestKakao(ctx context.Context, chatIDs []string, dryRun bool, limit int, 
 	fmt.Printf("  DB files: %d\n", len(dbFiles))
 	fmt.Println()
 
-	ingester := ingest.NewKakaoIngester(userID, uuid, dbFiles, chatIDs, limit, dryRun)
+	ingester := kakao.NewKakaoIngester(userID, uuid, dbFiles, chatIDs, limit, dryRun)
 
 	// For incremental mode, open GraphStore early
 	if incremental && !dryRun {
@@ -559,7 +564,7 @@ func ingestKakao(ctx context.Context, chatIDs []string, dryRun bool, limit int, 
 	return nil
 }
 
-func printKakaoIngestResult(r *ingest.KakaoIngestResult) {
+func printKakaoIngestResult(r *kakao.KakaoIngestResult) {
 	fmt.Println()
 	fmt.Printf("Ingest complete:\n")
 	fmt.Printf("  Chats:    %d\n", r.ChatsFetched)
@@ -573,13 +578,13 @@ func ingestRSS(ctx context.Context, feedURLs []string, opmlURL, devblogURL strin
 	// If no feeds, OPML, or devblog YAML specified, use defaults.
 	if len(feedURLs) == 0 && opmlURL == "" && devblogURL == "" {
 		feedURLs = []string{
-			ingest.DefaultGeekNewsRSS,
-			ingest.DefaultHackerNewsRSS,
-			ingest.DefaultLobstersRSS,
+			rss.DefaultGeekNewsRSS,
+			rss.DefaultHackerNewsRSS,
+			rss.DefaultLobstersRSS,
 		}
 	}
 
-	ingester := ingest.NewRSSIngester(feedURLs, limit, dryRun)
+	ingester := rss.NewRSSIngester(feedURLs, limit, dryRun)
 	if opmlURL != "" {
 		ingester.SetOPMLURL(opmlURL)
 	}
@@ -644,7 +649,7 @@ func ingestRSS(ctx context.Context, feedURLs []string, opmlURL, devblogURL strin
 	return nil
 }
 
-func printRSSIngestResult(r *ingest.RSSIngestResult) {
+func printRSSIngestResult(r *rss.RSSIngestResult) {
 	fmt.Println()
 	fmt.Printf("Ingest complete:\n")
 	fmt.Printf("  Feeds:   %d\n", r.FeedsFetched)

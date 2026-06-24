@@ -12,6 +12,7 @@ import (
 	"github.com/hyuncello/kg/internal/model"
 	"github.com/hyuncello/kg/internal/query"
 	"github.com/hyuncello/kg/internal/store"
+	"github.com/hyuncello/kg/internal/store/neo4j"
 	mcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -76,7 +77,7 @@ func withGroupID(gs store.GraphStore, groupID string) func() {
 	if groupID == "" {
 		return func() {}
 	}
-	if ngs, ok := gs.(*store.Neo4jGraphStore); ok {
+	if ngs, ok := gs.(*neo4j.GraphStore); ok {
 		orig := ngs.GroupID
 		ngs.GroupID = groupID
 		return func() { ngs.GroupID = orig }

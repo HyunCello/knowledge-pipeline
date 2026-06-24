@@ -8,7 +8,8 @@ import (
 	"time"
 
 	"github.com/hyuncello/kg/config"
-	"github.com/hyuncello/kg/internal/store"
+	"github.com/hyuncello/kg/internal/store/duckdb"
+	"github.com/hyuncello/kg/internal/store/neo4j"
 	"github.com/spf13/cobra"
 )
 
@@ -45,14 +46,14 @@ Neo4j must be running and accessible via the configured URI.`,
 			}
 
 			// Open DuckDB (source)
-			duckDB, err := store.NewDuckDBGraphStore(cfg.DBPath)
+			duckDB, err := duckdb.NewGraphStore(cfg.DBPath)
 			if err != nil {
 				return fmt.Errorf("open duckdb: %w", err)
 			}
 			defer duckDB.Close()
 
 			// Open Neo4j (destination)
-			neo4jStore, err := store.NewNeo4jGraphStore(cfg.Neo4j.URI, cfg.Neo4j.Username, password)
+			neo4jStore, err := neo4j.NewGraphStore(cfg.Neo4j.URI, cfg.Neo4j.Username, password)
 			if err != nil {
 				return fmt.Errorf("open neo4j: %w", err)
 			}
@@ -114,7 +115,7 @@ Neo4j must be running and accessible via the configured URI.`,
 	return cmd
 }
 
-func migrateNodes(ctx context.Context, duckDB *store.DuckDBGraphStore, neo4jStore *store.Neo4jGraphStore, batchSize int, dryRun bool) (int, error) {
+func migrateNodes(ctx context.Context, duckDB *duckdb.GraphStore, neo4jStore *neo4j.GraphStore, batchSize int, dryRun bool) (int, error) {
 	// Read all nodes from DuckDB
 	rows, err := duckDB.QueryRows(`SELECT id, type, description, source, category, confidence, rank,
 		created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count FROM nodes`)
@@ -196,7 +197,7 @@ func migrateNodes(ctx context.Context, duckDB *store.DuckDBGraphStore, neo4jStor
 	return total, nil
 }
 
-func migrateEdges(ctx context.Context, duckDB *store.DuckDBGraphStore, neo4jStore *store.Neo4jGraphStore, batchSize int, dryRun bool) (int, error) {
+func migrateEdges(ctx context.Context, duckDB *duckdb.GraphStore, neo4jStore *neo4j.GraphStore, batchSize int, dryRun bool) (int, error) {
 	rows, err := duckDB.QueryRows(`SELECT id, source_id, target_id, relation, description,
 		weight, source, category, confidence, rank, created_by, source_uri,
 		valid_from, valid_to, provenance, conflict_resolution, competing FROM edges`)
@@ -290,7 +291,7 @@ func migrateEdges(ctx context.Context, duckDB *store.DuckDBGraphStore, neo4jStor
 	return total, nil
 }
 
-func migrateVDB(ctx context.Context, duckDB *store.DuckDBGraphStore, neo4jStore *store.Neo4jGraphStore, batchSize int, dryRun bool) (int, error) {
+func migrateVDB(ctx context.Context, duckDB *duckdb.GraphStore, neo4jStore *neo4j.GraphStore, batchSize int, dryRun bool) (int, error) {
 	// Copy VDB chunks WITH embeddings from DuckDB to Neo4j.
 	// Embeddings are float[1024] — no re-embedding needed.
 	rows, err := duckDB.QueryRows(`SELECT chunk_id, source_node_id, source, source_uri, content, embedding, created_at, doc_id, chunk_index, content_hash, seen_token FROM vdb`)
@@ -370,7 +371,7 @@ func migrateVDB(ctx context.Context, duckDB *store.DuckDBGraphStore, neo4jStore 
 	return total, nil
 }
 
-func migrateIngestState(ctx context.Context, duckDB *store.DuckDBGraphStore, neo4jStore *store.Neo4jGraphStore, dryRun bool) (int, error) {
+func migrateIngestState(ctx context.Context, duckDB *duckdb.GraphStore, neo4jStore *neo4j.GraphStore, dryRun bool) (int, error) {
 	rows, err := duckDB.QueryRows(`SELECT source, resource_id, watermark, updated_at FROM ingest_state`)
 	if err != nil {
 		return 0, err

@@ -6,6 +6,8 @@ import (
 
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/store"
+	"github.com/hyuncello/kg/internal/store/duckdb"
+	"github.com/hyuncello/kg/internal/store/neo4j"
 )
 
 // openStores creates a GraphStore and VectorStore based on config.
@@ -32,12 +34,12 @@ func openNeo4jStores(cfg *config.Config) (store.GraphStore, store.VectorStore, f
 	if password == "" {
 		return nil, nil, nil, fmt.Errorf("neo4j password not set: set NEO4J_PASSWORD env var or neo4j.password in config")
 	}
-	gs, err := store.NewNeo4jGraphStore(cfg.Neo4j.URI, cfg.Neo4j.Username, password)
+	gs, err := neo4j.NewGraphStore(cfg.Neo4j.URI, cfg.Neo4j.Username, password)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open neo4j graph store: %w", err)
 	}
 	// VectorStore shares the driver
-	vs, err := store.NewNeo4jVectorStore(
+	vs, err := neo4j.NewVectorStore(
 		gs.Driver(),
 		cfg.Embedding.APIBase,
 		cfg.Embedding.Model,
@@ -60,12 +62,12 @@ func openDuckDBStores(cfg *config.Config, dbPath string) (store.GraphStore, stor
 	if dbPath == "" {
 		dbPath = cfg.DBPath
 	}
-	gs, err := store.NewDuckDBGraphStore(dbPath)
+	gs, err := duckdb.NewGraphStore(dbPath)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open duckdb graph store: %w", err)
 	}
 	// Share GraphStore's *sql.DB — DuckDB is single-writer per file.
-	vs, err := store.NewDuckDBVectorStoreFromDB(
+	vs, err := duckdb.NewVectorStoreFromDB(
 		gs.DB(),
 		cfg.Embedding.APIBase,
 		cfg.Embedding.Model,
@@ -94,7 +96,7 @@ func openGraphStoreOnly(cfg *config.Config, dbPath string) (store.GraphStore, fu
 		if password == "" {
 			return nil, nil, fmt.Errorf("neo4j password not set: set NEO4J_PASSWORD env var or neo4j.password in config")
 		}
-		gs, err := store.NewNeo4jGraphStore(cfg.Neo4j.URI, cfg.Neo4j.Username, password)
+		gs, err := neo4j.NewGraphStore(cfg.Neo4j.URI, cfg.Neo4j.Username, password)
 		if err != nil {
 			return nil, nil, fmt.Errorf("open neo4j graph store: %w", err)
 		}
@@ -105,7 +107,7 @@ func openGraphStoreOnly(cfg *config.Config, dbPath string) (store.GraphStore, fu
 	if dbPath == "" {
 		dbPath = cfg.DBPath
 	}
-	gs, err := store.NewDuckDBGraphStore(dbPath)
+	gs, err := duckdb.NewGraphStore(dbPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open duckdb graph store: %w", err)
 	}

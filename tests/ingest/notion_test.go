@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/hyuncello/kg/internal/ingest"
+	"github.com/hyuncello/kg/internal/ingest/notion"
 )
 
 func TestNotionDryRun(t *testing.T) {
@@ -14,7 +14,7 @@ func TestNotionDryRun(t *testing.T) {
 		t.Skip("NOTION_API_KEY not set, skipping integration test")
 	}
 
-	ingester := ingest.NewNotionIngester(
+	ingester := notion.NewNotionIngester(
 		apiKey,
 		nil, // use default DBs
 		3,   // limit: only fetch 3 pages per DB for test
@@ -43,9 +43,9 @@ func TestNotionDryRun_SingleDB(t *testing.T) {
 		t.Skip("NOTION_API_KEY not set, skipping integration test")
 	}
 
-	ingester := ingest.NewNotionIngester(
+	ingester := notion.NewNotionIngester(
 		apiKey,
-		[]string{ingest.DefaultNotionScheduleDB},
+		[]string{notion.DefaultNotionScheduleDB},
 		2,    // limit
 		true, // dry-run
 	)

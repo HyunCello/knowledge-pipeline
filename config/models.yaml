@@ -1,6 +1,0 @@
-models:
-  llm: "GLM-5.2"
-  llm_fast: "GLM-5.2-Instant"
-  embed: "KURE-v1"
-  api_base: "https://llm.arobot4all.dev/v1"
-  embed_dim: 1024

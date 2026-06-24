@@ -1,4 +1,0 @@
-graph:
-  noise_threshold: 1
-  obsidian_threshold: 3
-  dedup_case_insensitive: true

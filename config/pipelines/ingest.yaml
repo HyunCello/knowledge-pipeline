@@ -1,9 +1,0 @@
-# Ingest 공통 설정
-since: null
-dry_run: false
-batch_size: 200
-retry:
-  max_attempts: 3
-  backoff_base: 2
-rate_limit_buffer: 0.5
-lag_margin: 300

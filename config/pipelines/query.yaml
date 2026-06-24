@@ -1,7 +1,0 @@
-query:
-  rrf_k: 60
-  vector_weight: 1.0
-  graph_weight: 1.0
-  keyword_weight: 1.0
-  graph_hops: 1
-  max_context_tokens: 4000

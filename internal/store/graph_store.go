@@ -6,6 +6,7 @@ import "github.com/hyuncello/kg/internal/model"
 type GraphStore interface {
 	// Single read
 	GetNode(id string) (*model.Node, error)
+	GetNodeByDescription(desc string) (*model.Node, error)
 
 	// Single write — returns (created, error). created=true if new row inserted.
 	UpsertNode(n *model.Node) (bool, error)
@@ -21,6 +22,7 @@ type GraphStore interface {
 
 	// Graph traversal
 	Search1Hop(nodeID string, relation string, limit int) ([]model.HopResult, error)
+	Search2Hop(nodeID string, relation string, limit int) ([]model.HopResult, error)
 
 	// Statistics
 	Stats() (*model.GraphStats, error)

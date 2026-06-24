@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/hyuncello/kg/internal/model"
@@ -24,7 +25,8 @@ type DuckDBVectorStore struct {
 	httpClient *http.Client
 }
 
-// NewDuckDBVectorStore creates a new VectorStore.
+// NewDuckDBVectorStore creates a new VectorStore with its own DB connection.
+// Deprecated: prefer NewDuckDBVectorStoreFromDB to share a single DuckDB connection.
 func NewDuckDBVectorStore(dbPath, apiBase, model, apiKey string, dimension int) (*DuckDBVectorStore, error) {
 	db, err := sql.Open("duckdb", dbPath)
 	if err != nil {
@@ -43,8 +45,54 @@ func NewDuckDBVectorStore(dbPath, apiBase, model, apiKey string, dimension int) 
 	}, nil
 }
 
-// Embed calls the OpenAI-compatible /v1/embeddings endpoint.
+// NewDuckDBVectorStoreFromDB creates a VectorStore sharing an existing *sql.DB.
+// This is the preferred constructor — DuckDB does not support multiple write
+// connections to the same file safely. Share the GraphStore's *sql.DB.
+func NewDuckDBVectorStoreFromDB(db *sql.DB, apiBase, model, apiKey string, dimension int) (*DuckDBVectorStore, error) {
+	if db == nil {
+		return nil, fmt.Errorf("NewDuckDBVectorStoreFromDB: nil db")
+	}
+	return &DuckDBVectorStore{
+		db:        db,
+		apiBase:   apiBase,
+		model:     model,
+		apiKey:    apiKey,
+		dimension: dimension,
+		httpClient: &http.Client{Timeout: 60 * time.Second},
+	}, nil
+}
+
+// embedPrefixes for asymmetric embedding models (bge-m3 / KURE-v1).
+const (
+	passagePrefix = "passage: "
+	queryPrefix   = "query: "
+)
+
+// Embed calls the OpenAI-compatible /v1/embeddings endpoint for document texts.
+// Applies a "passage: " prefix for asymmetric embedding models.
 func (s *DuckDBVectorStore) Embed(texts []string) ([][]float32, error) {
+	prefixed := make([]string, len(texts))
+	for i, t := range texts {
+		prefixed[i] = passagePrefix + t
+	}
+	return s.embedRaw(prefixed)
+}
+
+// EmbedQuery calls the embedding API for a search query.
+// Applies a "query: " prefix for asymmetric embedding models.
+func (s *DuckDBVectorStore) EmbedQuery(text string) ([]float32, error) {
+	embeddings, err := s.embedRaw([]string{queryPrefix + text})
+	if err != nil {
+		return nil, err
+	}
+	if len(embeddings) == 0 || len(embeddings[0]) == 0 {
+		return nil, fmt.Errorf("empty embedding returned")
+	}
+	return embeddings[0], nil
+}
+
+// embedRaw calls the OpenAI-compatible /v1/embeddings endpoint without prefixing.
+func (s *DuckDBVectorStore) embedRaw(texts []string) ([][]float32, error) {
 	if s.apiBase == "" {
 		return nil, fmt.Errorf("embedding API base URL not configured")
 	}
@@ -157,14 +205,11 @@ func (s *DuckDBVectorStore) SearchByEmbedding(embedding []float32, topK int) ([]
 
 // Search embeds the query and performs vector similarity search.
 func (s *DuckDBVectorStore) Search(query string, topK int) ([]model.SearchResult, error) {
-	embeddings, err := s.Embed([]string{query})
+	embedding, err := s.EmbedQuery(query)
 	if err != nil {
 		return nil, fmt.Errorf("embed query: %w", err)
 	}
-	if len(embeddings) == 0 || len(embeddings[0]) == 0 {
-		return nil, fmt.Errorf("empty embedding returned")
-	}
-	return s.SearchByEmbedding(embeddings[0], topK)
+	return s.SearchByEmbedding(embedding, topK)
 }
 
 // Upsert inserts or updates a chunk in the vector store.
@@ -185,6 +230,102 @@ func (s *DuckDBVectorStore) Upsert(chunk *model.Chunk) error {
 		chunk.ChunkID, chunk.SourceNodeID, chunk.Source, chunk.SourceURI, chunk.Content,
 		string(arrJSON), chunk.CreatedAt, chunk.DocID, chunk.ChunkIndex)
 	return err
+}
+
+// contentHash computes SHA-256 hex digest of the chunk content.
+func contentHash(text string) string {
+	return model.ContentHash(text)
+}
+
+// HasMatchingHash checks if a chunk with the given chunk_id exists and has the same content_hash.
+func (s *DuckDBVectorStore) HasMatchingHash(chunkID, hash string) bool {
+	var existingHash string
+	err := s.db.QueryRow(`SELECT content_hash FROM vdb WHERE chunk_id = $1`, chunkID).Scan(&existingHash)
+	if err != nil {
+		return false // not found or error → needs embedding
+	}
+	return existingHash == hash
+}
+
+// UpsertWithHash upserts a chunk with content hash-based incremental indexing.
+// If the chunk_id already exists with the same content_hash, the embedding is skipped
+// (only metadata is updated). Returns true if the chunk was newly embedded.
+func (s *DuckDBVectorStore) UpsertWithHash(chunk *model.Chunk) (bool, error) {
+	hash := contentHash(chunk.Content)
+	chunk.ContentHash = hash
+
+	// Check if chunk exists with same content_hash
+	var existingHash string
+	err := s.db.QueryRow(`SELECT content_hash FROM vdb WHERE chunk_id = $1`, chunk.ChunkID).Scan(&existingHash)
+	if err == nil && existingHash == hash {
+		// Content unchanged — skip embedding, just update metadata + seen_token
+		_, err := s.db.Exec(`UPDATE vdb SET
+			source_node_id = $1, source = $2, source_uri = $3, content_hash = $4
+			WHERE chunk_id = $5`,
+			chunk.SourceNodeID, chunk.Source, chunk.SourceURI, hash, chunk.ChunkID)
+		return false, err
+	}
+	// err != nil (sql.ErrNoRows) or hash changed → need to embed
+
+	// If chunk has no embedding yet (new chunk), the caller must embed it first.
+	if len(chunk.Embedding) == 0 {
+		// Embed the chunk content
+		embeddings, err := s.Embed([]string{chunk.Content})
+		if err != nil {
+			return false, fmt.Errorf("embed chunk %s: %w", chunk.ChunkID, err)
+		}
+		if len(embeddings) > 0 && len(embeddings[0]) > 0 {
+			chunk.Embedding = embeddings[0]
+		}
+	}
+
+	arrJSON, _ := json.Marshal(chunk.Embedding)
+	query := fmt.Sprintf(`INSERT INTO vdb (chunk_id, source_node_id, source, source_uri, content, embedding, created_at, doc_id, chunk_index, content_hash)
+		VALUES ($1, $2, $3, $4, $5, $6::FLOAT[%d], $7, $8, $9, $10)
+		ON CONFLICT (chunk_id) DO UPDATE SET
+			source_node_id=excluded.source_node_id,
+			source=excluded.source,
+			source_uri=excluded.source_uri,
+			content=excluded.content,
+			embedding=excluded.embedding,
+			created_at=excluded.created_at,
+			doc_id=excluded.doc_id,
+			chunk_index=excluded.chunk_index,
+			content_hash=excluded.content_hash`, s.dimension)
+	_, err = s.db.Exec(query,
+		chunk.ChunkID, chunk.SourceNodeID, chunk.Source, chunk.SourceURI, chunk.Content,
+		string(arrJSON), chunk.CreatedAt, chunk.DocID, chunk.ChunkIndex, hash)
+	return true, err
+}
+
+// MarkSeen sets the seen_token on the given chunk IDs.
+func (s *DuckDBVectorStore) MarkSeen(chunkIDs []string, token string) error {
+	if len(chunkIDs) == 0 {
+		return nil
+	}
+	// Build parameterized IN clause
+	placeholders := make([]string, len(chunkIDs))
+	args := make([]any, 0, len(chunkIDs)+1)
+	args = append(args, token)
+	for i, id := range chunkIDs {
+		placeholders[i] = fmt.Sprintf("$%d", i+2)
+		args = append(args, id)
+	}
+	query := fmt.Sprintf(`UPDATE vdb SET seen_token = $1 WHERE chunk_id IN (%s)`,
+		strings.Join(placeholders, ","))
+	_, err := s.db.Exec(query, args...)
+	return err
+}
+
+// SweepUnseen deletes chunks where seen_token != token for the given source.
+// Returns the number of deleted chunks.
+func (s *DuckDBVectorStore) SweepUnseen(source, token string) (int, error) {
+	result, err := s.db.Exec(`DELETE FROM vdb WHERE source = $1 AND seen_token != $2`, source, token)
+	if err != nil {
+		return 0, fmt.Errorf("sweep unseen for source %s: %w", source, err)
+	}
+	rows, _ := result.RowsAffected()
+	return int(rows), nil
 }
 
 // GetChunk retrieves a chunk by its chunk_id.

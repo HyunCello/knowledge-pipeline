@@ -1,0 +1,748 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/hyuncello/kg/internal/model"
+
+	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
+)
+
+// Neo4jGraphStore implements GraphStore using Neo4j.
+type Neo4jGraphStore struct {
+	driver neo4j.DriverWithContext
+}
+
+// NewNeo4jGraphStore connects to Neo4j, verifies connectivity, and ensures the
+// schema (constraints + vector index) exists.
+func NewNeo4jGraphStore(uri, username, password string) (*Neo4jGraphStore, error) {
+	driver, err := neo4j.NewDriverWithContext(uri, neo4j.BasicAuth(username, password, ""))
+	if err != nil {
+		return nil, fmt.Errorf("neo4j new driver: %w", err)
+	}
+	// Verify connectivity
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := driver.VerifyConnectivity(ctx); err != nil {
+		_ = driver.Close(context.Background())
+		return nil, fmt.Errorf("neo4j verify connectivity: %w", err)
+	}
+	s := &Neo4jGraphStore{driver: driver}
+	if err := s.ensureSchema(ctx); err != nil {
+		_ = driver.Close(context.Background())
+		return nil, fmt.Errorf("neo4j ensure schema: %w", err)
+	}
+	return s, nil
+}
+
+// Driver returns the underlying neo4j driver (used by Neo4jVectorStore to share
+// the connection).
+func (s *Neo4jGraphStore) Driver() neo4j.DriverWithContext {
+	return s.driver
+}
+
+// ensureSchema creates constraints and the vector index.
+func (s *Neo4jGraphStore) ensureSchema(ctx context.Context) error {
+	constraints := []string{
+		`CREATE CONSTRAINT entity_id IF NOT EXISTS FOR (e:Entity) REQUIRE e.id IS UNIQUE`,
+		`CREATE CONSTRAINT chunk_id IF NOT EXISTS FOR (c:Chunk) REQUIRE c.chunk_id IS UNIQUE`,
+		`CREATE CONSTRAINT community_id IF NOT EXISTS FOR (c:Community) REQUIRE c.id IS UNIQUE`,
+		`CREATE CONSTRAINT ingest_state_key IF NOT EXISTS FOR (i:IngestState) REQUIRE (i.source, i.resource_id) IS UNIQUE`,
+	}
+	for _, c := range constraints {
+		if _, err := neo4j.ExecuteQuery(ctx, s.driver, c, nil, neo4j.EagerResultTransformer); err != nil {
+			// Some Neo4j versions don't support "IF NOT EXISTS" syntax for constraints
+			// or the constraint may already exist — treat as non-fatal.
+			// Vector index creation below is the critical one.
+			fmt.Printf("[neo4j] constraint warning: %v\n", err)
+		}
+	}
+	// Vector index for chunk embeddings
+	vectorIdx := "CREATE VECTOR INDEX chunk_embedding IF NOT EXISTS FOR (c:Chunk) ON (c.embedding) " +
+		"OPTIONS {indexConfig: {`vector.dimensions`: 1024, `vector.similarity_function`: 'cosine'}}"
+	if _, err := neo4j.ExecuteQuery(ctx, s.driver, vectorIdx, nil, neo4j.EagerResultTransformer); err != nil {
+		// Non-fatal: index may already exist or vector feature not enabled.
+		fmt.Printf("[neo4j] vector index warning: %v\n", err)
+	}
+
+	// Full-text indexes for keyword search (Lucene-backed, returns BM25 scores)
+	fulltextIndexes := []string{
+		"CREATE FULLTEXT INDEX entity_fts IF NOT EXISTS FOR (e:Entity) ON EACH [e.id, e.description, e.type, e.aliases]",
+		"CREATE FULLTEXT INDEX chunk_fts IF NOT EXISTS FOR (c:Chunk) ON EACH [c.content]",
+	}
+	for _, ft := range fulltextIndexes {
+		if _, err := neo4j.ExecuteQuery(ctx, s.driver, ft, nil, neo4j.EagerResultTransformer); err != nil {
+			fmt.Printf("[neo4j] fulltext index warning: %v\n", err)
+		}
+	}
+	return nil
+}
+
+// Close closes the Neo4j driver.
+func (s *Neo4jGraphStore) Close() error {
+	if s.driver != nil {
+		return s.driver.Close(context.Background())
+	}
+	return nil
+}
+
+// --- helpers ---
+
+// BatchCreateEntities creates Entity nodes in bulk using UNWIND.
+// Each map must have an "id" key. Other keys are set as properties.
+func (s *Neo4jGraphStore) BatchCreateEntities(ctx context.Context, batch []map[string]any) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	cypher := `UNWIND $batch AS row
+		MERGE (e:Entity {id: row.id})
+		SET e.type = row.type, e.description = row.description, e.source = row.source,
+		    e.category = row.category, e.confidence = row.confidence, e.rank = row.rank,
+		    e.created_by = row.created_by, e.source_uri = row.source_uri,
+		    e.valid_from = row.valid_from, e.valid_to = row.valid_to,
+		    e.provenance = row.provenance, e.aliases = row.aliases, e.merge_count = row.merge_count`
+	_, err := neo4j.ExecuteQuery(ctx, s.driver, cypher,
+		map[string]any{"batch": batch}, neo4j.EagerResultTransformer)
+	return err
+}
+
+// BatchCreateRelationships creates RELATES_TO relationships in bulk using UNWIND.
+// Each map must have source_id, target_id, and edge properties.
+func (s *Neo4jGraphStore) BatchCreateRelationships(ctx context.Context, batch []map[string]any) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	cypher := `UNWIND $batch AS row
+		MATCH (src:Entity {id: row.source_id}), (tgt:Entity {id: row.target_id})
+		MERGE (src)-[r:RELATES_TO {id: row.id}]->(tgt)
+		SET r.relation = row.relation, r.description = row.description, r.weight = row.weight,
+		    r.source = row.source, r.category = row.category, r.confidence = row.confidence,
+		    r.rank = row.rank, r.created_by = row.created_by, r.source_uri = row.source_uri,
+		    r.valid_from = row.valid_from, r.valid_to = row.valid_to, r.provenance = row.provenance,
+		    r.conflict_resolution = row.conflict_resolution, r.competing = row.competing`
+	_, err := neo4j.ExecuteQuery(ctx, s.driver, cypher,
+		map[string]any{"batch": batch}, neo4j.EagerResultTransformer)
+	return err
+}
+
+// BatchCreateChunks creates Chunk nodes with embeddings in bulk using UNWIND.
+func (s *Neo4jGraphStore) BatchCreateChunks(ctx context.Context, batch []map[string]any) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	cypher := `UNWIND $batch AS row
+		MERGE (c:Chunk {chunk_id: row.chunk_id})
+		SET c.source = row.source, c.source_uri = row.source_uri, c.content = row.content,
+		    c.embedding = row.embedding, c.doc_id = row.doc_id, c.chunk_index = row.chunk_index,
+		    c.content_hash = row.content_hash, c.seen_token = row.seen_token,
+		    c.source_node_id = row.source_node_id, c.created_at = row.created_at`
+	_, err := neo4j.ExecuteQuery(ctx, s.driver, cypher,
+		map[string]any{"batch": batch}, neo4j.EagerResultTransformer)
+	return err
+}
+
+// aliasesToJSON marshals aliases to a JSON array string (DuckDB-compatible).
+func aliasesToJSON(aliases []string) string {
+	b, _ := json.Marshal(aliases)
+	if len(b) == 0 {
+		return "[]"
+	}
+	return string(b)
+}
+
+// aliasesFromJSON unmarshals a JSON array string into a slice.
+func aliasesFromJSON(s string) []string {
+	if s == "" || s == "[]" || s == "null" {
+		return nil
+	}
+	var a []string
+	if err := json.Unmarshal([]byte(s), &a); err != nil {
+		return nil
+	}
+	return a
+}
+
+// nodeProps builds the property map for a node (used in MERGE/CREATE).
+func nodeProps(n *model.Node) map[string]any {
+	return map[string]any{
+		"id":          n.NodeID,
+		"type":        n.EntityType,
+		"description": n.Description,
+		"source":      n.Source,
+		"category":    n.Category,
+		"confidence":  n.Confidence,
+		"rank":        n.Rank,
+		"created_by":  n.CreatedBy,
+		"source_uri":  n.SourceURI,
+		"valid_from":  n.ValidFrom,
+		"valid_to":    n.ValidTo,
+		"provenance":  n.Provenance,
+		"aliases":     aliasesToJSON(n.Aliases),
+		"merge_count": n.MergeCount,
+	}
+}
+
+// scanNodeFromRecord builds a Node from a Neo4j record map.
+func scanNodeFromRecord(rec *neo4j.Record, nodeKey string) (*model.Node, error) {
+	val, _, err := neo4j.GetRecordValue[neo4j.Node](rec, nodeKey)
+	if err != nil {
+		return nil, fmt.Errorf("get node from record: %w", err)
+	}
+	return nodeFromProps(val.Props), nil
+}
+
+// nodeFromProps converts a Neo4j node property map to a model.Node.
+func nodeFromProps(props map[string]any) *model.Node {
+	getStr := func(k string) string {
+		if v, ok := props[k]; ok {
+			if s, ok := v.(string); ok {
+				return s
+			}
+		}
+		return ""
+	}
+	getFloat := func(k string) float64 {
+		if v, ok := props[k]; ok {
+			switch n := v.(type) {
+			case float64:
+				return n
+			case int64:
+				return float64(n)
+			case int:
+				return float64(n)
+			}
+		}
+		return 0
+	}
+	getInt := func(k string) int {
+		if v, ok := props[k]; ok {
+			switch n := v.(type) {
+			case int64:
+				return int(n)
+			case int:
+				return n
+			case float64:
+				return int(n)
+			}
+		}
+		return 0
+	}
+	return &model.Node{
+		NodeID:      getStr("id"),
+		EntityType:  getStr("type"),
+		Description: getStr("description"),
+		Source:      getStr("source"),
+		Category:    getStr("category"),
+		Confidence:  getFloat("confidence"),
+		Rank:        getStr("rank"),
+		CreatedBy:   getStr("created_by"),
+		SourceURI:   getStr("source_uri"),
+		ValidFrom:   getStr("valid_from"),
+		ValidTo:     getStr("valid_to"),
+		Provenance:  getStr("provenance"),
+		Aliases:     aliasesFromJSON(getStr("aliases")),
+		MergeCount:  getInt("merge_count"),
+	}
+}
+
+// --- GraphStore interface methods ---
+
+// GetNode retrieves a node by id.
+func (s *Neo4jGraphStore) GetNode(id string) (*model.Node, error) {
+	ctx := context.Background()
+	result, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity {id: $id}) RETURN e LIMIT 1`,
+		map[string]any{"id": id},
+		neo4j.EagerResultTransformer,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("neo4j get node: %w", err)
+	}
+	if len(result.Records) == 0 {
+		return nil, fmt.Errorf("node not found: %q", id)
+	}
+	return scanNodeFromRecord(result.Records[0], "e")
+}
+
+// GetNodeByDescription finds a node by its description (case-insensitive, partial match).
+func (s *Neo4jGraphStore) GetNodeByDescription(desc string) (*model.Node, error) {
+	ctx := context.Background()
+	result, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity) WHERE toLower(e.description) CONTAINS toLower($desc) RETURN e LIMIT 1`,
+		map[string]any{"desc": desc},
+		neo4j.EagerResultTransformer,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("neo4j get node by description: %w", err)
+	}
+	if len(result.Records) == 0 {
+		return nil, fmt.Errorf("node not found by description: %q", desc)
+	}
+	return scanNodeFromRecord(result.Records[0], "e")
+}
+
+// ResolveNodeID takes a string that may be a UUID or a description and returns
+// the actual node id. Tries UUID → exact id → exact description → partial description.
+func (s *Neo4jGraphStore) ResolveNodeID(input string) (string, error) {
+	ctx := context.Background()
+	// Try as UUID / exact id first
+	result, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity {id: $input}) RETURN e.id AS id LIMIT 1`,
+		map[string]any{"input": input},
+		neo4j.EagerResultTransformer,
+	)
+	if err == nil && len(result.Records) > 0 {
+		if id, _, e := neo4j.GetRecordValue[string](result.Records[0], "id"); e == nil && id != "" {
+			return id, nil
+		}
+	}
+	// Fallback: exact description match
+	result, err = neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity) WHERE e.description = $input RETURN e.id AS id LIMIT 1`,
+		map[string]any{"input": input},
+		neo4j.EagerResultTransformer,
+	)
+	if err == nil && len(result.Records) > 0 {
+		if id, _, e := neo4j.GetRecordValue[string](result.Records[0], "id"); e == nil && id != "" {
+			return id, nil
+		}
+	}
+	// Fallback: partial description match (CONTAINS)
+	result, err = neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity) WHERE toLower(e.description) CONTAINS toLower($input) RETURN e.id AS id LIMIT 1`,
+		map[string]any{"input": input},
+		neo4j.EagerResultTransformer,
+	)
+	if err == nil && len(result.Records) > 0 {
+		if id, _, e := neo4j.GetRecordValue[string](result.Records[0], "id"); e == nil && id != "" {
+			return id, nil
+		}
+	}
+	return "", fmt.Errorf("node not found by id or description: %q", input)
+}
+
+// UpsertNode inserts or updates a node using MERGE. Returns (created, error).
+func (s *Neo4jGraphStore) UpsertNode(n *model.Node) (bool, error) {
+	ctx := context.Background()
+	props := nodeProps(n)
+	// Check existence first to report created vs updated
+	checkRes, _ := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity {id: $id}) RETURN e.id AS id LIMIT 1`,
+		map[string]any{"id": n.NodeID},
+		neo4j.EagerResultTransformer,
+	)
+	exists := len(checkRes.Records) > 0
+
+	_, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MERGE (e:Entity {id: $id})
+		 SET e.type = $type, e.description = $description, e.source = $source,
+		     e.category = $category, e.confidence = $confidence, e.rank = $rank,
+		     e.created_by = $created_by, e.source_uri = $source_uri,
+		     e.valid_from = $valid_from, e.valid_to = $valid_to,
+		     e.provenance = $provenance, e.aliases = $aliases, e.merge_count = $merge_count`,
+		props,
+		neo4j.EagerResultTransformer,
+	)
+	if err != nil {
+		return false, fmt.Errorf("neo4j upsert node: %w", err)
+	}
+	return !exists, nil
+}
+
+// UpsertEdge inserts or updates an edge using MERGE. Source and target nodes
+// must already exist.
+func (s *Neo4jGraphStore) UpsertEdge(e *model.Edge) (bool, error) {
+	ctx := context.Background()
+	// Check existence
+	checkRes, _ := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH ()-[r:RELATES_TO {id: $id}]->() RETURN r.id AS id LIMIT 1`,
+		map[string]any{"id": e.EdgeID},
+		neo4j.EagerResultTransformer,
+	)
+	exists := len(checkRes.Records) > 0
+
+	_, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (s:Entity {id: $source_id}), (t:Entity {id: $target_id})
+		 MERGE (s)-[r:RELATES_TO {id: $edge_id}]->(t)
+		 SET r.relation = $relation, r.description = $description, r.weight = $weight,
+		     r.source = $source, r.category = $category, r.confidence = $confidence,
+		     r.rank = $rank, r.created_by = $created_by, r.source_uri = $source_uri,
+		     r.valid_from = $valid_from, r.valid_to = $valid_to,
+		     r.provenance = $provenance, r.conflict_resolution = $conflict_resolution,
+		     r.competing = $competing`,
+		map[string]any{
+			"source_id":           e.SourceID,
+			"target_id":           e.TargetID,
+			"edge_id":             e.EdgeID,
+			"relation":            e.Relation,
+			"description":        e.Description,
+			"weight":              e.Weight,
+			"source":              e.Source,
+			"category":            e.Category,
+			"confidence":          e.Confidence,
+			"rank":                e.Rank,
+			"created_by":          e.CreatedBy,
+			"source_uri":          e.SourceURI,
+			"valid_from":          e.ValidFrom,
+			"valid_to":            e.ValidTo,
+			"provenance":          e.Provenance,
+			"conflict_resolution": e.ConflictResolution,
+			"competing":           e.Competing,
+		},
+		neo4j.EagerResultTransformer,
+	)
+	if err != nil {
+		return false, fmt.Errorf("neo4j upsert edge: %w", err)
+	}
+	return !exists, nil
+}
+
+// InsertNode inserts a new node. Fails if duplicate.
+func (s *Neo4jGraphStore) InsertNode(n *model.Node) error {
+	ctx := context.Background()
+	props := nodeProps(n)
+	_, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`CREATE (e:Entity {id: $id, type: $type, description: $description, source: $source,
+		   category: $category, confidence: $confidence, rank: $rank,
+		   created_by: $created_by, source_uri: $source_uri,
+		   valid_from: $valid_from, valid_to: $valid_to,
+		   provenance: $provenance, aliases: $aliases, merge_count: $merge_count})`,
+		props,
+		neo4j.EagerResultTransformer,
+	)
+	return err
+}
+
+// InsertEdge inserts a new edge. Fails if duplicate.
+func (s *Neo4jGraphStore) InsertEdge(e *model.Edge) error {
+	ctx := context.Background()
+	_, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (s:Entity {id: $source_id}), (t:Entity {id: $target_id})
+		 CREATE (s)-[r:RELATES_TO {id: $edge_id, relation: $relation, description: $description,
+		   weight: $weight, source: $source, category: $category, confidence: $confidence,
+		   rank: $rank, created_by: $created_by, source_uri: $source_uri,
+		   valid_from: $valid_from, valid_to: $valid_to, provenance: $provenance,
+		   conflict_resolution: $conflict_resolution, competing: $competing}]->(t)`,
+		map[string]any{
+			"source_id":           e.SourceID,
+			"target_id":           e.TargetID,
+			"edge_id":             e.EdgeID,
+			"relation":            e.Relation,
+			"description":         e.Description,
+			"weight":              e.Weight,
+			"source":              e.Source,
+			"category":            e.Category,
+			"confidence":          e.Confidence,
+			"rank":                e.Rank,
+			"created_by":          e.CreatedBy,
+			"source_uri":          e.SourceURI,
+			"valid_from":          e.ValidFrom,
+			"valid_to":            e.ValidTo,
+			"provenance":          e.Provenance,
+			"conflict_resolution": e.ConflictResolution,
+			"competing":           e.Competing,
+		},
+		neo4j.EagerResultTransformer,
+	)
+	return err
+}
+
+// BulkInsertNodes inserts multiple nodes in batches using UNWIND.
+func (s *Neo4jGraphStore) BulkInsertNodes(nodes []model.Node) (int, error) {
+	if len(nodes) == 0 {
+		return 0, nil
+	}
+	ctx := context.Background()
+	const batchSize = 1000
+	inserted := 0
+	for i := 0; i < len(nodes); i += batchSize {
+		end := i + batchSize
+		if end > len(nodes) {
+			end = len(nodes)
+		}
+		batch := nodes[i:end]
+		data := make([]map[string]any, 0, len(batch))
+		for _, n := range batch {
+			data = append(data, nodeProps(&n))
+		}
+		_, err := neo4j.ExecuteQuery(ctx, s.driver,
+			`UNWIND $rows AS row
+			 MERGE (e:Entity {id: row.id})
+			 SET e.type = row.type, e.description = row.description, e.source = row.source,
+			     e.category = row.category, e.confidence = row.confidence, e.rank = row.rank,
+			     e.created_by = row.created_by, e.source_uri = row.source_uri,
+			     e.valid_from = row.valid_from, e.valid_to = row.valid_to,
+			     e.provenance = row.provenance, e.aliases = row.aliases, e.merge_count = row.merge_count`,
+			map[string]any{"rows": data},
+			neo4j.EagerResultTransformer,
+		)
+		if err != nil {
+			return inserted, fmt.Errorf("neo4j bulk insert nodes batch %d: %w", i, err)
+		}
+		inserted += len(batch)
+	}
+	return inserted, nil
+}
+
+// BulkInsertEdges inserts multiple edges in batches using UNWIND.
+func (s *Neo4jGraphStore) BulkInsertEdges(edges []model.Edge) (int, error) {
+	if len(edges) == 0 {
+		return 0, nil
+	}
+	ctx := context.Background()
+	const batchSize = 1000
+	inserted := 0
+	for i := 0; i < len(edges); i += batchSize {
+		end := i + batchSize
+		if end > len(edges) {
+			end = len(edges)
+		}
+		batch := edges[i:end]
+		data := make([]map[string]any, 0, len(batch))
+		for _, e := range batch {
+			data = append(data, map[string]any{
+				"source_id":           e.SourceID,
+				"target_id":           e.TargetID,
+				"edge_id":             e.EdgeID,
+				"relation":            e.Relation,
+				"description":         e.Description,
+				"weight":              e.Weight,
+				"source":              e.Source,
+				"category":            e.Category,
+				"confidence":          e.Confidence,
+				"rank":                e.Rank,
+				"created_by":          e.CreatedBy,
+				"source_uri":          e.SourceURI,
+				"valid_from":          e.ValidFrom,
+				"valid_to":            e.ValidTo,
+				"provenance":          e.Provenance,
+				"conflict_resolution": e.ConflictResolution,
+				"competing":           e.Competing,
+			})
+		}
+		_, err := neo4j.ExecuteQuery(ctx, s.driver,
+			`UNWIND $rows AS row
+			 MATCH (s:Entity {id: row.source_id}), (t:Entity {id: row.target_id})
+			 MERGE (s)-[r:RELATES_TO {id: row.edge_id}]->(t)
+			 SET r.relation = row.relation, r.description = row.description, r.weight = row.weight,
+			     r.source = row.source, r.category = row.category, r.confidence = row.confidence,
+			     r.rank = row.rank, r.created_by = row.created_by, r.source_uri = row.source_uri,
+			     r.valid_from = row.valid_from, r.valid_to = row.valid_to,
+			     r.provenance = row.provenance, r.conflict_resolution = row.conflict_resolution,
+			     r.competing = row.competing`,
+			map[string]any{"rows": data},
+			neo4j.EagerResultTransformer,
+		)
+		if err != nil {
+			return inserted, fmt.Errorf("neo4j bulk insert edges batch %d: %w", i, err)
+		}
+		inserted += len(batch)
+	}
+	return inserted, nil
+}
+
+// Search1Hop performs 1-hop graph traversal from a node.
+func (s *Neo4jGraphStore) Search1Hop(input string, relation string, limit int) ([]model.HopResult, error) {
+	nodeID, err := s.ResolveNodeID(input)
+	if err != nil {
+		return nil, fmt.Errorf("search1hop: %w", err)
+	}
+	ctx := context.Background()
+	var cypher string
+	params := map[string]any{"nodeID": nodeID, "limit": limit}
+	if relation != "" {
+		cypher = `MATCH (n:Entity {id: $nodeID})-[r:RELATES_TO]-(m:Entity)
+		          WHERE r.relation CONTAINS $relation
+		          RETURN m.id AS nodeID, m.type AS type, m.description AS description,
+		                 m.source AS source, m.confidence AS confidence,
+		                 r.id AS edgeID, r.source_id AS edgeSourceID, r.target_id AS edgeTargetID,
+		                 r.relation AS relation, r.weight AS weight, r.description AS edgeDesc
+		          LIMIT $limit`
+		params["relation"] = relation
+	} else {
+		cypher = `MATCH (n:Entity {id: $nodeID})-[r:RELATES_TO]-(m:Entity)
+		          RETURN m.id AS nodeID, m.type AS type, m.description AS description,
+		                 m.source AS source, m.confidence AS confidence,
+		                 r.id AS edgeID, startNode(r).id AS edgeSourceID, endNode(r).id AS edgeTargetID,
+		                 r.relation AS relation, r.weight AS weight, r.description AS edgeDesc
+		          LIMIT $limit`
+	}
+	result, err := neo4j.ExecuteQuery(ctx, s.driver, cypher, params, neo4j.EagerResultTransformer)
+	if err != nil {
+		return nil, fmt.Errorf("neo4j search1hop: %w", err)
+	}
+	var results []model.HopResult
+	for _, rec := range result.Records {
+		r := model.HopResult{Hop: 1}
+		r.NodeID, _, _ = neo4j.GetRecordValue[string](rec, "nodeID")
+		r.Type, _, _ = neo4j.GetRecordValue[string](rec, "type")
+		r.Description, _, _ = neo4j.GetRecordValue[string](rec, "description")
+		r.Source, _, _ = neo4j.GetRecordValue[string](rec, "source")
+		if v, _, e := neo4j.GetRecordValue[float64](rec, "confidence"); e == nil {
+			r.Confidence = v
+		}
+		r.EdgeID, _, _ = neo4j.GetRecordValue[string](rec, "edgeID")
+		r.EdgeSourceID, _, _ = neo4j.GetRecordValue[string](rec, "edgeSourceID")
+		r.EdgeTargetID, _, _ = neo4j.GetRecordValue[string](rec, "edgeTargetID")
+		r.Relation, _, _ = neo4j.GetRecordValue[string](rec, "relation")
+		if v, _, e := neo4j.GetRecordValue[float64](rec, "weight"); e == nil {
+			r.Weight = v
+		}
+		r.EdgeDesc, _, _ = neo4j.GetRecordValue[string](rec, "edgeDesc")
+		results = append(results, r)
+	}
+	return results, nil
+}
+
+// Search2Hop performs a 2-hop graph traversal from a node.
+func (s *Neo4jGraphStore) Search2Hop(input string, relation string, limit int) ([]model.HopResult, error) {
+	nodeID, err := s.ResolveNodeID(input)
+	if err != nil {
+		return nil, fmt.Errorf("search2hop: %w", err)
+	}
+	ctx := context.Background()
+	params := map[string]any{"nodeID": nodeID, "limit": limit}
+	var cypher string
+	if relation != "" {
+		cypher = `MATCH (n1:Entity {id: $nodeID})-[r1:RELATES_TO]-(mid:Entity)-[r2:RELATES_TO]-(n3:Entity)
+		          WHERE n3.id <> $nodeID AND (r1.relation CONTAINS $relation OR r2.relation CONTAINS $relation)
+		          RETURN n3.id AS nodeID, n3.type AS type, n3.description AS description,
+		                 n3.source AS source, n3.confidence AS confidence,
+		                 r2.id AS edgeID, startNode(r2).id AS edgeSourceID, endNode(r2).id AS edgeTargetID,
+		                 r2.relation AS relation, r2.weight AS weight, r2.description AS edgeDesc,
+		                 r1.relation AS hop1Relation, mid.id AS intermediateID
+		          LIMIT $limit`
+		params["relation"] = relation
+	} else {
+		cypher = `MATCH (n1:Entity {id: $nodeID})-[r1:RELATES_TO]-(mid:Entity)-[r2:RELATES_TO]-(n3:Entity)
+		          WHERE n3.id <> $nodeID
+		          RETURN n3.id AS nodeID, n3.type AS type, n3.description AS description,
+		                 n3.source AS source, n3.confidence AS confidence,
+		                 r2.id AS edgeID, startNode(r2).id AS edgeSourceID, endNode(r2).id AS edgeTargetID,
+		                 r2.relation AS relation, r2.weight AS weight, r2.description AS edgeDesc,
+		                 r1.relation AS hop1Relation, mid.id AS intermediateID
+		          LIMIT $limit`
+	}
+	result, err := neo4j.ExecuteQuery(ctx, s.driver, cypher, params, neo4j.EagerResultTransformer)
+	if err != nil {
+		return nil, fmt.Errorf("neo4j search2hop: %w", err)
+	}
+	var results []model.HopResult
+	for _, rec := range result.Records {
+		r := model.HopResult{Hop: 2}
+		r.NodeID, _, _ = neo4j.GetRecordValue[string](rec, "nodeID")
+		r.Type, _, _ = neo4j.GetRecordValue[string](rec, "type")
+		r.Description, _, _ = neo4j.GetRecordValue[string](rec, "description")
+		r.Source, _, _ = neo4j.GetRecordValue[string](rec, "source")
+		if v, _, e := neo4j.GetRecordValue[float64](rec, "confidence"); e == nil {
+			r.Confidence = v
+		}
+		r.EdgeID, _, _ = neo4j.GetRecordValue[string](rec, "edgeID")
+		r.EdgeSourceID, _, _ = neo4j.GetRecordValue[string](rec, "edgeSourceID")
+		r.EdgeTargetID, _, _ = neo4j.GetRecordValue[string](rec, "edgeTargetID")
+		r.Relation, _, _ = neo4j.GetRecordValue[string](rec, "relation")
+		if v, _, e := neo4j.GetRecordValue[float64](rec, "weight"); e == nil {
+			r.Weight = v
+		}
+		r.EdgeDesc, _, _ = neo4j.GetRecordValue[string](rec, "edgeDesc")
+		r.Hop1Relation, _, _ = neo4j.GetRecordValue[string](rec, "hop1Relation")
+		r.IntermediateID, _, _ = neo4j.GetRecordValue[string](rec, "intermediateID")
+		results = append(results, r)
+	}
+	return results, nil
+}
+
+// Stats returns knowledge graph statistics.
+func (s *Neo4jGraphStore) Stats() (*model.GraphStats, error) {
+	ctx := context.Background()
+	stats := &model.GraphStats{SourceDist: make(map[string]map[string]int)}
+
+	// Node count
+	if r, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity) RETURN count(e) AS cnt`, nil, neo4j.EagerResultTransformer); err == nil && len(r.Records) > 0 {
+		if v, _, e := neo4j.GetRecordValue[int64](r.Records[0], "cnt"); e == nil {
+			stats.Nodes = int(v)
+		}
+	}
+	// Edge count
+	if r, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH ()-[rel:RELATES_TO]->() RETURN count(rel) AS cnt`, nil, neo4j.EagerResultTransformer); err == nil && len(r.Records) > 0 {
+		if v, _, e := neo4j.GetRecordValue[int64](r.Records[0], "cnt"); e == nil {
+			stats.Edges = int(v)
+		}
+	}
+	// VDB (Chunk) count
+	if r, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (c:Chunk) RETURN count(c) AS cnt`, nil, neo4j.EagerResultTransformer); err == nil && len(r.Records) > 0 {
+		if v, _, e := neo4j.GetRecordValue[int64](r.Records[0], "cnt"); e == nil {
+			stats.VDB = int(v)
+		}
+	}
+	// Source distribution for nodes
+	if r, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity) WHERE e.source IS NOT NULL RETURN e.source AS source, count(e) AS cnt`,
+		nil, neo4j.EagerResultTransformer); err == nil {
+		stats.SourceDist["nodes"] = make(map[string]int)
+		for _, rec := range r.Records {
+			src, _, _ := neo4j.GetRecordValue[string](rec, "source")
+			if cnt, _, e := neo4j.GetRecordValue[int64](rec, "cnt"); e == nil {
+				stats.SourceDist["nodes"][src] = int(cnt)
+			}
+		}
+	}
+	// Source distribution for edges
+	if r, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH ()-[rel:RELATES_TO]->() WHERE rel.source IS NOT NULL RETURN rel.source AS source, count(rel) AS cnt`,
+		nil, neo4j.EagerResultTransformer); err == nil {
+		stats.SourceDist["edges"] = make(map[string]int)
+		for _, rec := range r.Records {
+			src, _, _ := neo4j.GetRecordValue[string](rec, "source")
+			if cnt, _, e := neo4j.GetRecordValue[int64](rec, "cnt"); e == nil {
+				stats.SourceDist["edges"][src] = int(cnt)
+			}
+		}
+	}
+	return stats, nil
+}
+
+// GetWatermark returns the last-processed watermark for a source+resource pair.
+func (s *Neo4jGraphStore) GetWatermark(source, resourceID string) (string, error) {
+	ctx := context.Background()
+	result, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (i:IngestState {source: $source, resource_id: $resource_id})
+		 RETURN i.watermark AS watermark LIMIT 1`,
+		map[string]any{"source": source, "resource_id": resourceID},
+		neo4j.EagerResultTransformer,
+	)
+	if err != nil {
+		return "", fmt.Errorf("neo4j get watermark: %w", err)
+	}
+	if len(result.Records) == 0 {
+		return "", nil
+	}
+	wm, _, _ := neo4j.GetRecordValue[string](result.Records[0], "watermark")
+	return wm, nil
+}
+
+// SetWatermark updates or inserts the watermark for a source+resource pair.
+func (s *Neo4jGraphStore) SetWatermark(source, resourceID, watermark string) error {
+	ctx := context.Background()
+	_, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MERGE (i:IngestState {source: $source, resource_id: $resource_id})
+		 SET i.watermark = $watermark, i.updated_at = $updated_at`,
+		map[string]any{
+			"source":      source,
+			"resource_id": resourceID,
+			"watermark":   watermark,
+			"updated_at":  time.Now().Unix(),
+		},
+		neo4j.EagerResultTransformer,
+	)
+	if err != nil {
+		return fmt.Errorf("neo4j set watermark: %w", err)
+	}
+	return nil
+}

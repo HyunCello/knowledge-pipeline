@@ -93,6 +93,10 @@ func (s *DuckDBGraphStore) ensureSchema() error {
 	}
 	// Migrate: add source_uri column if missing (existing DBs)
 	s.db.Exec(`ALTER TABLE vdb ADD COLUMN IF NOT EXISTS source_uri VARCHAR DEFAULT ''`)
+	// Migrate: add content_hash column for incremental indexing (skip re-embedding unchanged chunks)
+	s.db.Exec(`ALTER TABLE vdb ADD COLUMN IF NOT EXISTS content_hash VARCHAR DEFAULT ''`)
+	// Migrate: add seen_token column for stale chunk detection
+	s.db.Exec(`ALTER TABLE vdb ADD COLUMN IF NOT EXISTS seen_token VARCHAR DEFAULT ''`)
 
 	// Ingest watermark table — tracks last-processed timestamp per source+resource
 	_, err = s.db.Exec(`CREATE TABLE IF NOT EXISTS ingest_state (
@@ -104,6 +108,40 @@ func (s *DuckDBGraphStore) ensureSchema() error {
 	)`)
 	if err != nil {
 		return fmt.Errorf("create ingest_state table: %w", err)
+	}
+
+	// Community tables — populated by Louvain community detection
+	_, err = s.db.Exec(`CREATE TABLE IF NOT EXISTS communities (
+		id INTEGER PRIMARY KEY,
+		level INTEGER DEFAULT 0,
+		parent_id INTEGER,
+		node_count INTEGER DEFAULT 0,
+		edge_count INTEGER DEFAULT 0,
+		modularity DOUBLE DEFAULT 0.0,
+		created_at BIGINT DEFAULT 0
+	)`)
+	if err != nil {
+		return fmt.Errorf("create communities table: %w", err)
+	}
+
+	_, err = s.db.Exec(`CREATE TABLE IF NOT EXISTS community_members (
+		community_id INTEGER,
+		node_id VARCHAR,
+		PRIMARY KEY (community_id, node_id)
+	)`)
+	if err != nil {
+		return fmt.Errorf("create community_members table: %w", err)
+	}
+
+	_, err = s.db.Exec(`CREATE TABLE IF NOT EXISTS community_reports (
+		community_id INTEGER PRIMARY KEY,
+		title VARCHAR DEFAULT '',
+		summary VARCHAR DEFAULT '',
+		key_entities VARCHAR DEFAULT '[]',
+		created_at BIGINT DEFAULT 0
+	)`)
+	if err != nil {
+		return fmt.Errorf("create community_reports table: %w", err)
 	}
 
 	return nil
@@ -178,6 +216,11 @@ func (s *DuckDBGraphStore) ResolveNodeID(input string) (string, error) {
 		if err == nil {
 			return id, nil
 		}
+	}
+	// Try exact ID match (for non-UUID IDs like entity names)
+	err = s.db.QueryRow(`SELECT id FROM nodes WHERE id = $1`, input).Scan(&id)
+	if err == nil {
+		return id, nil
 	}
 	// Fallback: exact description match
 	err = s.db.QueryRow(`SELECT id FROM nodes WHERE description = $1 LIMIT 1`, input).Scan(&id)
@@ -408,6 +451,83 @@ func (s *DuckDBGraphStore) Search1Hop(input string, relation string, limit int) 
 			r.EdgeDesc = edgeDesc.String
 		}
 		r.Hop = 1
+		results = append(results, r)
+	}
+	return results, nil
+}
+
+// Search2Hop performs a 2-hop graph traversal from a node.
+// It finds nodes reachable via 2 edges, returning the full path:
+//   start —[edge1]→ intermediate —[edge2]→ target
+// HopResult.Hop=2, Hop1Relation and IntermediateID are populated.
+func (s *DuckDBGraphStore) Search2Hop(input string, relation string, limit int) ([]model.HopResult, error) {
+	nodeID, err := s.ResolveNodeID(input)
+	if err != nil {
+		return nil, fmt.Errorf("search2hop: %w", err)
+	}
+
+	// Single SQL query: join edges twice to traverse 2 hops
+	// e1: start → intermediate, e2: intermediate → target
+	// Avoid cycles: target != start
+	query := `
+		SELECT
+			n3.id, n3.type, n3.description, n3.source, n3.confidence,
+			e2.id, e2.source_id, e2.target_id, e2.relation, e2.weight, e2.description,
+			e1.id, e1.source_id, e1.target_id, e1.relation
+		FROM edges e1
+		JOIN edges e2 ON (
+			e2.source_id = e1.target_id AND e1.source_id = $1
+			OR e2.target_id = e1.source_id AND e1.target_id = $1
+		)
+		JOIN nodes n3 ON (
+			(e2.source_id = n3.id AND e2.target_id != $1)
+			OR (e2.target_id = n3.id AND e2.source_id != $1)
+		)
+		WHERE n3.id != $1
+	`
+	args := []any{nodeID}
+	argIdx := 2
+
+	if relation != "" {
+		query += fmt.Sprintf(" AND (e1.relation LIKE $%d OR e2.relation LIKE $%d)", argIdx, argIdx)
+		args = append(args, "%"+relation+"%")
+		argIdx++
+	}
+
+	query += fmt.Sprintf(" LIMIT $%d", argIdx)
+	args = append(args, limit)
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("search2hop: %w", err)
+	}
+	defer rows.Close()
+
+	var results []model.HopResult
+	for rows.Next() {
+		var r model.HopResult
+		var edge2Desc, edge1ID, edge1Src, edge1Tgt, edge1Rel sql.NullString
+		err := rows.Scan(
+			&r.NodeID, &r.Type, &r.Description, &r.Source, &r.Confidence,
+			&r.EdgeID, &r.EdgeSourceID, &r.EdgeTargetID, &r.Relation, &r.Weight, &edge2Desc,
+			&edge1ID, &edge1Src, &edge1Tgt, &edge1Rel,
+		)
+		if err != nil {
+			continue
+		}
+		if edge2Desc.Valid {
+			r.EdgeDesc = edge2Desc.String
+		}
+		r.Hop = 2
+		if edge1Rel.Valid {
+			r.Hop1Relation = edge1Rel.String
+		}
+		if edge1ID.Valid {
+			r.IntermediateID = edge1Tgt.String
+			if r.IntermediateID == nodeID {
+				r.IntermediateID = edge1Src.String
+			}
+		}
 		results = append(results, r)
 	}
 	return results, nil

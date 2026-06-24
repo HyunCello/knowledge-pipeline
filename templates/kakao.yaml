@@ -1,0 +1,22 @@
+name: kakao
+source: kakao
+chunk_size: 1500
+chunk_overlap: 100
+metadata:
+  fields:
+    - source: chatroom
+      target: chatroom
+      type: string
+      required: true
+    - source: sender
+      target: sender
+      type: user_id
+      required: true
+    - source: timestamp
+      target: timestamp
+      type: timestamp
+      required: true
+entity_hints:
+  - pattern: '[가-힣]{2,4}'
+    type: person
+    confidence: 0.6

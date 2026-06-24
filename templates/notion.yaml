@@ -1,0 +1,29 @@
+name: notion
+source: notion
+chunk_size: 3000
+chunk_overlap: 300
+metadata:
+  fields:
+    - source: id
+      target: page_id
+      type: string
+      required: true
+    - source: parent
+      target: parent_id
+      type: string
+      required: false
+    - source: title
+      target: title
+      type: string
+      required: true
+    - source: status
+      target: status
+      type: string
+      required: false
+entity_hints:
+  - pattern: '프로젝트|회의|리뷰|계획'
+    type: concept
+    confidence: 0.7
+  - pattern: '[가-힣]{2,4}'
+    type: person
+    confidence: 0.5

@@ -1,0 +1,29 @@
+name: slack
+source: slack
+chunk_size: 2000
+chunk_overlap: 200
+metadata:
+  fields:
+    - source: channel
+      target: channel
+      type: string
+      required: true
+    - source: user
+      target: user_id
+      type: user_id
+      required: true
+    - source: ts
+      target: timestamp
+      type: timestamp
+      required: true
+    - source: thread_ts
+      target: thread_ts
+      type: timestamp
+      required: false
+entity_hints:
+  - pattern: '[가-힣]{2,4}'
+    type: person
+    confidence: 0.6
+  - pattern: 'Go|Rust|Python|DuckDB|gRPC|Kubernetes'
+    type: tech
+    confidence: 0.8

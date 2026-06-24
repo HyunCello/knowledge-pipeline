@@ -1,0 +1,33 @@
+name: linear
+source: linear
+chunk_size: 1500
+chunk_overlap: 150
+metadata:
+  fields:
+    - source: team
+      target: team
+      type: string
+      required: true
+    - source: project
+      target: project
+      type: string
+      required: false
+    - source: state
+      target: state
+      type: string
+      required: true
+    - source: priority
+      target: priority
+      type: int
+      required: false
+    - source: assignee
+      target: assignee
+      type: user_id
+      required: false
+entity_hints:
+  - pattern: '[A-Z]{2,4}-\d+'
+    type: concept
+    confidence: 0.9
+  - pattern: 'bug|feature|improvement|chore'
+    type: concept
+    confidence: 0.7

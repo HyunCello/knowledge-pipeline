@@ -113,6 +113,7 @@ func MapSlackChannelToNode(ch SlackChannel) model.Node {
 }
 
 // MapSlackUserToNode converts a SlackUser to a KG Node.
+// Bot/app users are classified as "artifact" instead of "person".
 func MapSlackUserToNode(u SlackUser) model.Node {
 	desc := u.RealName
 	if desc == "" {
@@ -123,6 +124,12 @@ func MapSlackUserToNode(u SlackUser) model.Node {
 	}
 	if desc == "" {
 		desc = u.Name
+	}
+
+	// Bots and apps are artifacts, not persons
+	entityType := "person"
+	if u.IsBot {
+		entityType = "artifact"
 	}
 
 	prov := map[string]any{
@@ -144,7 +151,7 @@ func MapSlackUserToNode(u SlackUser) model.Node {
 
 	return model.Node{
 		NodeID:      slackNodeID("user", u.ID),
-		EntityType:  "person",
+		EntityType:  entityType,
 		Description: desc,
 		Source:      slackSource,
 		Category:    "",

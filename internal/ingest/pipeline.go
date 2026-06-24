@@ -29,7 +29,7 @@ type PipelineConfig struct {
 func DefaultPipelineConfig() PipelineConfig {
 	return PipelineConfig{
 		EmbedBatchSize: 16,
-		NERConcurrency: 8,
+		NERConcurrency: 4,
 	}
 }
 

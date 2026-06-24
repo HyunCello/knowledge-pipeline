@@ -173,41 +173,59 @@ func (e *LLMExtractor) ExtractEntitiesAndRelations(text string) (*ExtractResult,
 func buildEntityRelationPrompt(text string) string {
 	return fmt.Sprintf(`You are a Knowledge Graph Specialist. Extract entities and relationships from the input text.
 
-IMPORTANT: Write ALL descriptions in the SAME LANGUAGE as the input text. If the input is Korean, write descriptions in Korean. If English, write in English. Entity names should preserve the original language form as it appears in the text.
+CRITICAL RULES FOR "name" FIELD:
+- The "name" MUST be the SHORT entity name as it appears in the text (1-5 words max).
+- DO NOT write a full sentence or description in the "name" field.
+- The "name" is the proper noun, technical term, or person name — NOT an explanation.
+- Examples of GOOD names: "김유현", "AeiROBOT", "SLAM", "Isaac Sim", "GLM-5.2"
+- Examples of BAD names: "김유현에게 순서를 기타려야 한다고 말한 대화 참여자", "로봇 아키텍처 및 Jetson을 기획하는 기업"
+- The "description" field is where you write the longer explanation.
+
+SPECIAL RULES FOR SLACK CONVERSATIONS:
+- The text uses [author_name] tags to mark who said each message. Use the name inside [brackets] as the person's "name" field.
+- Example: "[김유현] 내일 회의 잡았어" → extract person entity with name="김유현"
+- Mentions appear as @name (e.g., @도현구). Use the name after @ as the person's "name" field.
+- DO NOT extract raw Slack user IDs (e.g., U081FQT6ZB5, U081V8UAZ35) as entities. If you see such IDs, skip them.
+- DO NOT extract channel markers like [채널: ...] as entities.
+
+Write ALL descriptions in the SAME LANGUAGE as the input text. If the input is Korean, write descriptions in Korean. If English, write in English.
 
 ---Entity Types---
-- person: Human individuals, real or fictional
-- organization: Companies, institutions, government bodies, groups
-- location: Geographic places (cities, countries, buildings, regions)
-- event: Occurrences, incidents, ceremonies, meetings
-- concept: Abstract ideas, theories, principles, beliefs
-- method: Procedures, techniques, algorithms, workflows
-- content: Creative or informational works (books, articles, films, reports)
-- artifact: Physical or digital objects created by humans (tools, software, devices)
+- person: Human individuals (use their actual name as "name"). Do NOT classify robot software packages, ROS nodes, or bot accounts as person.
+- organization: Companies, institutions, groups (use the org name as "name")
+- location: Geographic places (use the place name as "name")
+- event: Occurrences, incidents, meetings (use the event name as "name")
+- concept: Abstract ideas, theories (use the term as "name")
+- method: Procedures, techniques, algorithms (use the method name as "name")
+- content: Creative or informational works (use the title as "name")
+- artifact: Physical or digital objects, software packages, tools, ROS nodes, robot components (use the product/tool name as "name")
 - other: If no type fits
 
+IMPORTANT: Robot software packages (e.g., alice4_main, alice_vision, heroehs_state_estimator, alice_simulation) are artifacts, NOT persons.
+
 ---Instructions---
-1. Identify clearly defined and meaningful entities in the text.
-2. For each entity: name, type, and a concise description based solely on the text.
-3. Identify direct, clearly stated relationships between extracted entities.
-4. For each relationship: source entity, target entity, relationship keywords, and description.
-5. Only extract relationships whose source and target are both in the extracted entity list.
-6. Treat relationships as undirected unless explicitly stated.
-7. Avoid duplicate entities and relationships.
-8. Use consistent naming (preserve original language form as in the text).
-9. Write ALL descriptions in the SAME LANGUAGE as the input text.
+1. Extract clearly defined entities. The "name" must be the SHORT name from the text.
+2. For each entity: "name" = short name (1-5 words), "type" = type, "description" = 1-sentence explanation.
+3. Extract direct relationships between entities.
+4. For each relationship: "subject" and "object" must be entity names from the entity list.
+5. Only extract relationships whose subject and object are both in the extracted entity list.
+6. Avoid duplicate entities and relationships.
+7. Write ALL descriptions in the SAME LANGUAGE as the input text.
+8. Use the [author_name] tag as the person's name. Use @mentioned_name as the person's name.
+9. Skip raw Slack IDs (U + alphanumeric), channel markers, and timestamps as entities.
 
 ---Input Text---
 %s
 
 ---Output Format---
-Return ONLY a JSON object with two arrays:
+Return ONLY a JSON object:
 {
   "entities": [
-    {"name": "entity_name", "type": "person|organization|location|event|concept|method|content|artifact|other", "description": "concise description in the input text's language"}
+    {"name": "김유현", "type": "person", "description": "AeiROBOT 로봇축구 팀장"},
+    {"name": "SLAM", "type": "method", "description": "동시적 위치추정 및 지도작성 기술"}
   ],
   "relations": [
-    {"subject": "source_entity", "predicate": "relationship_keywords", "object": "target_entity", "description": "relationship description in the input text's language", "confidence": 0.0-1.0}
+    {"subject": "김유현", "predicate": "leads", "object": "AeiROBOT", "description": "김유현은 AeiROBOT 팀을 이끌고 있다", "confidence": 0.9}
   ]
 }
 

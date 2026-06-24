@@ -231,15 +231,28 @@ func (si *SlackIngester) FetchOnly(ctx context.Context) (*SlackRawData, error) {
 func (si *SlackIngester) IngestFromRaw(ctx context.Context, pipeline *IngestPipeline, rawData *SlackRawData) (*SlackIngestResult, error) {
 	result := &SlackIngestResult{}
 
-	// Build user cache
+	// Build user cache — include deleted users so historical mentions resolve.
 	userCache := make(map[string]SlackUser)
 	for _, u := range rawData.Users {
-		if !u.Deleted {
-			userCache[u.ID] = u
-		}
+		userCache[u.ID] = u
 	}
 	result.UsersFetched = len(userCache)
 	result.ChannelsFetched = len(rawData.Channels)
+
+	// Build entity resolver from Slack users + channels.
+	// This normalizes LLM-extracted names (e.g., "Kim Yu-hyun", "U081FQT6ZB5")
+	// to canonical Slack UUIDs, preventing duplicate nodes.
+	resolver := BuildSlackResolver(rawData.Users, rawData.Channels)
+	resolver.RegisterKnownBotPackages()
+
+	// Inject resolver into the pipeline's NER adapter if applicable
+	if pipeline.NER != nil {
+		if adapter, ok := pipeline.NER.(*LLMEntityRelationAdapter); ok {
+			adapter.SetResolver(resolver)
+			log.Printf("[slack] IngestFromRaw: entity resolver enabled (%d aliases, %d type overrides)",
+				len(resolver.aliasMap), len(resolver.typeOverrides))
+		}
+	}
 
 	// Process each channel's messages
 	var structNodes []model.Node
@@ -288,7 +301,7 @@ func (si *SlackIngester) IngestFromRaw(ctx context.Context, pipeline *IngestPipe
 			convEdges := BuildSlackConversationEdges(win, ch, channelNodeID, userCache)
 			structEdges = append(structEdges, convEdges...)
 
-			// Build source doc
+			// Build source doc — replace <@U...> mentions with @name
 			var sb strings.Builder
 			sb.WriteString(fmt.Sprintf("[채널: %s] ", cm.ChannelName))
 			for i, msg := range win {
@@ -305,7 +318,9 @@ func (si *SlackIngester) IngestFromRaw(ctx context.Context, pipeline *IngestPipe
 				if authorName == "" {
 					authorName = msg.User
 				}
-				sb.WriteString(fmt.Sprintf("[%s] %s", authorName, msg.Text))
+				// Resolve mentions in message text: <@U...> → @realName
+				resolvedText := resolver.ResolveMentionText(msg.Text)
+				sb.WriteString(fmt.Sprintf("[%s] %s", authorName, resolvedText))
 			}
 
 			sourceURI := fmt.Sprintf("slack://conversation/%s/%s", cm.ChannelID, win[0].TS)

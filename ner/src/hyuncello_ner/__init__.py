@@ -1,6 +1,6 @@
 """HyunCello NER — Korean Named Entity Recognition toolkit.
 
-3-tier pipeline: GLiNER (zero-shot) → Kiwi (morpheme) → MeCab (fallback)
+2-tier pipeline: GLiNER (zero-shot) → Kiwi (morpheme)
 
 Both engines expose two faces:
   - CLI:  one-shot execution for debugging / scripting

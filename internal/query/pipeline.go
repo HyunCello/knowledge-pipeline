@@ -1,6 +1,8 @@
 package query
 
 import (
+	"fmt"
+	"log"
 	"sync"
 
 	"github.com/hyuncello/kg/internal/model"
@@ -11,10 +13,11 @@ import (
 type PipelineMode string
 
 const (
-	ModeAll     PipelineMode = "all"
-	ModeGraph   PipelineMode = "graph"
-	ModeVector  PipelineMode = "vector"
-	ModeKeyword PipelineMode = "keyword"
+	ModeAll      PipelineMode = "all"
+	ModeGraph    PipelineMode = "graph"
+	ModeVector   PipelineMode = "vector"
+	ModeKeyword  PipelineMode = "keyword"
+	ModeCommunity PipelineMode = "community"
 )
 
 // QueryPipeline orchestrates 3-way parallel search + RRF merging.
@@ -22,6 +25,17 @@ type QueryPipeline struct {
 	GraphStore  store.GraphStore
 	VectorStore store.VectorStore
 	Mode        PipelineMode
+	GraphDepth  int // 1-hop (default) or 2-hop for graph search
+
+	// Reranker, if set, reorders the merged results by LLM-judged relevance.
+	reranker *Reranker
+	// RerankEnabled toggles whether reranking is applied (only meaningful when
+	// a reranker is set). Defaults to true when a reranker is assigned.
+	RerankEnabled bool
+
+	// tokenBudget, if set, trims the final search results to fit within a
+	// token budget before returning from Search.
+	tokenBudget *TokenBudget
 }
 
 // NewQueryPipeline creates a new pipeline with the given stores.
@@ -30,7 +44,37 @@ func NewQueryPipeline(gs store.GraphStore, vs store.VectorStore, mode PipelineMo
 		GraphStore:  gs,
 		VectorStore: vs,
 		Mode:        mode,
+		GraphDepth:  1,
 	}
+}
+
+// SetGraphDepth sets the graph traversal depth (1 or 2).
+func (p *QueryPipeline) SetGraphDepth(depth int) *QueryPipeline {
+	if depth < 1 {
+		depth = 1
+	}
+	if depth > 2 {
+		depth = 2
+	}
+	p.GraphDepth = depth
+	return p
+}
+
+// SetReranker attaches an LLM-based reranker to the pipeline. When set, the
+// pipeline will rerank the RRF-merged results by relevance to the query
+// before returning. RerankEnabled is set to true by default.
+func (p *QueryPipeline) SetReranker(r *Reranker) *QueryPipeline {
+	p.reranker = r
+	p.RerankEnabled = true
+	return p
+}
+
+// SetTokenBudget attaches a TokenBudget to the pipeline. When set, the
+// pipeline will trim the final search results to fit within the token
+// budget before returning from Search.
+func (p *QueryPipeline) SetTokenBudget(b *TokenBudget) *QueryPipeline {
+	p.tokenBudget = b
+	return p
 }
 
 // Search executes the KG²RAG pipeline: 3-way parallel search → RRF merge.
@@ -56,7 +100,13 @@ func (p *QueryPipeline) Search(query string, topK int) (*model.QueryResult, erro
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results, err := GraphSearch(p.GraphStore, query, topK)
+			var results []model.SearchResult
+			var err error
+			if p.GraphDepth >= 2 {
+				results, err = GraphSearchWithDepth(p.GraphStore, query, topK, p.GraphDepth)
+			} else {
+				results, err = GraphSearch(p.GraphStore, query, topK)
+			}
 			mu.Lock()
 			graphResults = results
 			graphErr = err
@@ -90,6 +140,27 @@ func (p *QueryPipeline) Search(query string, topK int) (*model.QueryResult, erro
 		}()
 	}
 
+	// Community search
+	var communityResults []model.SearchResult
+	var communityErr error
+	if p.Mode == ModeAll || p.Mode == ModeCommunity {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ss, ok := p.GraphStore.(store.SearchStore)
+			if !ok {
+				communityErr = fmt.Errorf("community search requires SearchStore")
+				return
+			}
+			keywords := extractKeywords(query)
+			results, err := CommunitySearch(ss, keywords, topK)
+			mu.Lock()
+			communityResults = results
+			communityErr = err
+			mu.Unlock()
+		}()
+	}
+
 	wg.Wait()
 
 	// Collect results
@@ -106,6 +177,10 @@ func (p *QueryPipeline) Search(query string, topK int) (*model.QueryResult, erro
 		allLists = append(allLists, keywordResults)
 		result.KeywordCount = len(keywordResults)
 	}
+	if len(communityResults) > 0 {
+		allLists = append(allLists, communityResults)
+		result.CommunityCount = len(communityResults)
+	}
 
 	// RRF merge if multiple sources
 	if len(allLists) > 1 {
@@ -120,6 +195,24 @@ func (p *QueryPipeline) Search(query string, topK int) (*model.QueryResult, erro
 		}
 	}
 
+	// LLM rerank (optional): if a reranker is attached, reorder the merged
+	// results by LLM-judged relevance to the query. Falls back to RRF order
+	// on any failure.
+	if p.reranker != nil && p.RerankEnabled {
+		reranked, err := p.reranker.Rerank(query, result.SearchResults, topK)
+		if err != nil {
+			log.Printf("[rerank] failed, using RRF order: %v", err)
+		} else {
+			result.SearchResults = reranked
+		}
+	}
+
+	// Token budget (optional): if a token budget is attached, trim the final
+	// search results to fit within the budget before returning.
+	if p.tokenBudget != nil {
+		result = p.tokenBudget.ApplyBudget(result)
+	}
+
 	// Collect non-fatal errors
 	if graphErr != nil {
 		result.GraphErr = graphErr.Error()
@@ -129,6 +222,9 @@ func (p *QueryPipeline) Search(query string, topK int) (*model.QueryResult, erro
 	}
 	if keywordErr != nil {
 		result.KeywordErr = keywordErr.Error()
+	}
+	if communityErr != nil {
+		result.CommunityErr = communityErr.Error()
 	}
 
 	return result, nil

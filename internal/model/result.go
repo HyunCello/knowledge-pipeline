@@ -16,11 +16,13 @@ type QueryResult struct {
 	VectorCount   int            `json:"vector_count"`
 	KGCount       int            `json:"kg_count"`
 	KeywordCount  int            `json:"keyword_count"`
+	CommunityCount int           `json:"community_count"`
 	SearchOnly    bool           `json:"search_only"`
 	// Non-fatal error messages from individual search modes
-	GraphErr   string `json:"graph_err,omitempty"`
-	VectorErr  string `json:"vector_err,omitempty"`
-	KeywordErr string `json:"keyword_err,omitempty"`
+	GraphErr     string `json:"graph_err,omitempty"`
+	VectorErr    string `json:"vector_err,omitempty"`
+	KeywordErr   string `json:"keyword_err,omitempty"`
+	CommunityErr string `json:"community_err,omitempty"`
 }
 
 // HopResult represents a 1-hop or 2-hop graph traversal result.

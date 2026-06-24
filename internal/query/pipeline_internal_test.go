@@ -82,7 +82,8 @@ func TestQueryPipeline_Integration(t *testing.T) {
 	}
 	foundChunk := false
 	for _, r := range keywordResults {
-		if r.DocID == "chunk-1" {
+		chunkID, _ := r.Metadata["chunk_id"].(string)
+		if chunkID == "chunk-1" {
 			foundChunk = true
 			if r.Source != "keyword" {
 				t.Errorf("keyword result source = %q, want %q", r.Source, "keyword")

@@ -129,7 +129,7 @@ func MapUserToNode(user LinearUser) model.Node {
 		Confidence:  linearConfidence,
 		Rank:        linearRank,
 		CreatedBy:   linearCreatedBy,
-		SourceURI:   "",
+		SourceURI:   fmt.Sprintf("linear://user/%s", user.ID),
 		ValidFrom:   "",
 		ValidTo:     "",
 		Provenance:  string(provJSON),

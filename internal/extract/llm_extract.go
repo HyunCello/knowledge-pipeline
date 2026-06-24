@@ -192,6 +192,11 @@ Write ALL descriptions in the SAME LANGUAGE as the input text. If the input is K
 
 ---Entity Types---
 - person: Human individuals (use their actual name as "name"). Do NOT classify robot software packages, ROS nodes, or bot accounts as person.
+  Do NOT classify generic references, honorifics, or demonstratives as person. Examples of what is NOT a person:
+  - "사람들", "분들", "교수님", "대표님", "선생님", "저희 대표님", "우리 대표님", "엔지니어", "작업자들"
+  - "준우야", "준우라", "친구인데", "사용자와" (these are sentence fragments, not names)
+  - "황족제어님들", "선생님이 사람" (descriptive phrases, not names)
+  If you cannot identify a specific person's actual name, do NOT create a person entity.
 - organization: Companies, institutions, groups (use the org name as "name")
 - location: Geographic places (use the place name as "name")
 - event: Occurrences, incidents, meetings (use the event name as "name")

@@ -72,6 +72,10 @@ func NewIngestCmd() *cobra.Command {
 		Short: "Ingest external data into KG (Linear, Notion, Slack, RSS)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			source := flagIngestSrc
+			// Allow positional arg as source: "ingest slack" == "ingest --source slack"
+			if source == "linear" && len(args) > 0 {
+				source = args[0]
+			}
 			if source == "" {
 				source = "linear"
 			}

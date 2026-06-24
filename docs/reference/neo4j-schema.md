@@ -22,9 +22,11 @@
 ### Fulltext 쿼리 패턴
 
 ```cypher
-// entity 검색 (graph/2-hop/community)
+// entity 검색 (graph/2-hop/community) — group_id 필터 포함
 CALL db.index.fulltext.queryNodes('entity_fts', $query)
 YIELD node, score
+WITH node, score
+WHERE node.group_id = $group_id
 RETURN node.id AS id, node.description AS description, score
 ORDER BY score DESC
 LIMIT $limit
@@ -39,6 +41,30 @@ LIMIT $limit
 
 - Lucene query: `"kw1 OR kw2 OR ..."` (키워드를 OR로 결합)
 - score: native BM25 (7.2, 10.8 등 정확값) — 이전 Go BM25(0.xx 대) 대체
+- **group_id 필터**: entity fulltext 결과 후 `WHERE node.group_id = $group_id`로 해당 에이전트 그룹의 노드만 필터링 (chunk_fts는 group_id 미적용 — VDB는 공유)
+
+### Temporal 필터 패턴
+
+엣지 순회 쿼리(Search1Hop/Search2Hop/GetNodeEdges/SearchNodesByKeywords2Hop)는 현재 유효한 엣지만 반환하는 temporal 필터를 포함한다:
+
+```cypher
+// 1-hop 순회 (group_id + temporal 필터)
+MATCH (n:Entity {id: $nodeID, group_id: $group_id})-[r:RELATES_TO]-(m:Entity)
+WHERE (r.valid_to IS NULL OR r.valid_to = '' OR r.valid_to > $now)
+RETURN ...
+LIMIT $limit
+
+// 2-hop 순회 (두 홉 모두 temporal 필터)
+MATCH (n1:Entity {id: $nodeID, group_id: $group_id})-[r1:RELATES_TO]-(mid:Entity)-[r2:RELATES_TO]-(n3:Entity)
+WHERE n3.id <> $nodeID
+  AND (r1.valid_to IS NULL OR r1.valid_to = '' OR r1.valid_to > $now)
+  AND (r2.valid_to IS NULL OR r2.valid_to = '' OR r2.valid_to > $now)
+RETURN ...
+LIMIT $limit
+```
+
+- `$now`: `time.Now().UTC().Format(time.RFC3339)` (ISO 8601)
+- `valid_to`가 NULL, 빈 문자열, 또는 미래 시간이면 현재 유효한 엣지로 간주
 
 ### Vector 검색 패턴
 
@@ -56,7 +82,7 @@ RETURN node.chunk_id AS chunk_id, node.content AS content, score
 
 ### `:Entity`
 
-DuckDB `nodes` 테이블과 동일 스키마.
+DuckDB `nodes` 테이블과 동일 스키마. `group_id` 속성이 추가되어 에이전트별 그래프 분리를 지원한다.
 
 | 속성 | 타입 | 설명 |
 |------|------|------|
@@ -74,6 +100,9 @@ DuckDB `nodes` 테이블과 동일 스키마.
 | provenance | STRING | 출처 정보 (JSON 문자열) |
 | aliases | STRING | 별칭 목록 (JSON 배열 문자열) |
 | merge_count | INTEGER | 병합 횟수 |
+| group_id | STRING | 에이전트별 그래프 네임스페이스 (기본 `"default"`). Neo4j에만 저장되며 DuckDB fallback에서는 무시 |
+
+> **group_id 마이그레이션**: `ensureSchema()`에서 기존 Entity 노드 중 `group_id`가 없는 경우 `SET e.group_id = 'default'`로 마이그레이션한다.
 
 ### `:Chunk`
 
@@ -128,7 +157,7 @@ DuckDB `vdb` 테이블과 동일 스키마.
 
 ### `:RELATES_TO`
 
-DuckDB `edges` 테이블과 동일 스키마. `(Entity)-[:RELATES_TO]->(Entity)`.
+DuckDB `edges` 테이블과 동일 스키마. `(Entity)-[:RELATES_TO]->(Entity)`. **Temporal 기능**을 지원하여 팩트 변경 시 이전 엣지의 `valid_to`를 설정하고 새 엣지를 생성한다 (Graphiti bi-temporal 패턴 차용).
 
 | 속성 | 타입 | 설명 |
 |------|------|------|
@@ -142,11 +171,13 @@ DuckDB `edges` 테이블과 동일 스키마. `(Entity)-[:RELATES_TO]->(Entity)`
 | rank | STRING | 랭크 |
 | created_by | STRING | 생성자 |
 | source_uri | STRING | 원본 URI |
-| valid_from | STRING | 유효 시작 |
-| valid_to | STRING | 유효 종료 |
+| valid_from | STRING | 유효 시작 (비어있으면 `UpsertEdge` 시 현재 시간으로 자동 설정) |
+| valid_to | STRING | 유효 종료 (팩트 변경 시 이전 엣지의 `valid_to`를 현재 시간으로 설정하여 무효화) |
 | provenance | STRING | 출처 정보 (JSON 문자열) |
 | conflict_resolution | STRING | 충돌 해결 전략 |
 | competing | STRING | 경합 정보 (JSON 문자열) |
+
+> **Temporal 무효화**: `UpsertEdge`는 같은 `source_id + target_id + relation`을 가진 기존 엣지 중 `valid_to`가 비어있거나 NULL인(현재 유효한) 엣지의 `valid_to`를 현재 시간으로 설정한 후, 새 엣지를 MERGE한다. 무효화 실패는 non-fatal (경고 로그만 출력, 새 엣지 생성은 계속 진행).
 
 ### `:HAS_MEMBER`
 
@@ -161,9 +192,9 @@ DuckDB `edges` 테이블과 동일 스키마. `(Entity)-[:RELATES_TO]->(Entity)`
 `migrate` 명령어와 배치 ingest에서 `UNWIND $batch AS row` Cypher로 대량 삽입.
 
 ```cypher
-// Entity 배치 생성
+// Entity 배치 생성 (group_id 포함)
 UNWIND $batch AS row
-MERGE (e:Entity {id: row.id})
+MERGE (e:Entity {id: row.id, group_id: row.group_id})
 SET e.type = row.type, e.description = row.description, ...
 
 // RELATES_TO 배치 생성
@@ -180,6 +211,7 @@ SET c.content = row.content, c.embedding = row.embedding, ...
 
 - 기본 배치 크기: 500 (`--batch-size` 플래그)
 - 마이그레이션 시 임베딩은 DuckDB에서 직접 복사 (API 호출 0회, ~30초)
+- Entity MERGE 시 `group_id`를 포함하여 에이전트별 그래프 분리 보장
 
 ## Neo4j 설정
 

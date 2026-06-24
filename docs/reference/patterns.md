@@ -133,3 +133,130 @@ Neo4j GDS 플러그인으로 대체가 TODO.
 - `LoadGraphFromStore` → 전체 엣지 로드 → Go 메모리에서 Louvain 실행
 - 결과를 `:Community`/`:HAS_MEMBER`로 저장
 - LLM으로 커뮤니티 리포트 생성 (배치, 동시성 지원)
+
+## group_id 네임스페이스 (에이전트별 그래프 분리)
+
+여러 AI 에이전트가 같은 Neo4j 인스턴스를 공유하되, 각 에이전트는 자신의 `group_id`로 필터링된 지식만 조회/수정한다. Graphiti의 group_id 패턴을 차용했다.
+
+```
+[에이전트 A: group_id="agent-claude"]     [에이전트 B: group_id="default"]
+        ↓                                          ↓
+   create_node(group_id="agent-claude")       create_node(group_id="default")
+        ↓                                          ↓
+   ┌───────────── Neo4j (공유) ─────────────┐
+   │  Entity {id:..., group_id:"agent-claude"}  │
+   │  Entity {id:..., group_id:"default"}       │
+   │  모든 Cypher: AND e.group_id = $group_id   │
+   └─────────────────────────────────────────┘
+        ↓                                          ↓
+   search(group_id="agent-claude")            search(group_id="default")
+   → 자신 그룹만 조회                          → 자신 그룹만 조회
+```
+
+### 구현
+
+- **`Node.GroupID` 필드**: 기본 `"default"`. Neo4j에만 저장, DuckDB fallback에서는 무시 (공유 지식)
+- **`Neo4jGraphStore.GroupID`**: 스토어 레벨 네임스페이스. `groupIDOrDefault()` 헬퍼로 빈 값 정규화
+- **`ensureSchema` 마이그레이션**: 기존 Entity 노드에 `SET e.group_id = 'default'` (group_id가 없는 경우)
+- **모든 Cypher 쿼리에 필터**: `GetNodeByDescription`, `ResolveNodeID`, `Search1Hop`/`Search2Hop`, `SearchNodesByKeywords`, `GetNodeEdges`, `SearchCommunities` 전부 `AND e.group_id = $group_id`
+- **`nodeProps`/`nodeFromProps`**: group_id 포함하여 직렬화/역직렬화
+- **MCP 도구**: 8개 전부 `group_id` 파라미터 추가 (옵션, 기본 `"default"`)
+- **`withGroupID(gs, groupID)` 헬퍼**: MCP 핸들러에서 `Neo4jGraphStore.GroupID`를 일시적으로 설정하고 `defer`로 복원. MCP 서버는 단일 goroutine에서 처리되므로 스레드 안전. DuckDB 백엔드인 경우 아무 작업도 수행하지 않음
+
+### 검증
+
+`agent-claude` 그룹에서 `create_node` → `default` 그룹에서 `search` 시 해당 노드가 보이지 않음을 확인.
+
+## Temporal 기능 (시간적 유효성 추적)
+
+엣지의 시간적 유효성을 추적하여 팩트 변경 시 이전 엣지를 무효화하고 새 엣지를 생성한다. Graphiti의 bi-temporal 패턴을 차용했다.
+
+```
+[팩트 A: "X works_at Y" (2020~2023)]
+  엣지: valid_from="2020-01-01", valid_to=""
+
+[팩트 변경: "X works_at Z" (2023~현재)]
+  ↓ UpsertEdge(X, Z, works_at)
+  1. 기존 엣지 (X→Y, works_at)의 valid_to를 현재 시간으로 설정 (무효화)
+  2. 새 엣지 (X→Z, works_at) MERGE, valid_from=현재 시간
+
+[검색: "X의 직장"]
+  ↓ Search1Hop(X) with temporal filter
+  WHERE (r.valid_to IS NULL OR r.valid_to = '' OR r.valid_to > $now)
+  → 현재 유효한 엣지만 반환 (X→Z, works_at)
+  → 무효화된 엣지 (X→Y)는 제외 (include_historical=false)
+```
+
+### 구현
+
+- **`UpsertEdge`**: 같은 `source_id + target_id + relation`을 가진 기존 엣지 중 `valid_to`가 비어있거나 NULL인(현재 유효한) 엣지의 `valid_to`를 현재 시간으로 설정 (무효화) 후 새 엣지 MERGE. 새 엣지의 `valid_from`이 비어있으면 현재 시간으로 설정. 무효화 실패는 non-fatal (경고 로그, 새 엣지 생성은 계속)
+- **`Search1Hop`/`Search2Hop`**: `WHERE (r.valid_to IS NULL OR r.valid_to = '' OR r.valid_to > $now)` temporal 필터 추가. 2-hop은 두 홉 모두 필터
+- **`GetNodeEdges`/`SearchNodesByKeywords2Hop`**: temporal 필터 추가
+- **MCP 도구**: `search`, `hop`에 `include_historical` boolean 파라미터 추가 (기본 false = 현재 유효한 것만)
+
+### 참고
+
+- `$now`는 `time.Now().UTC().Format(time.RFC3339)` (ISO 8601)
+- DuckDB fallback은 temporal 필터 미적용 (공유 지식, 시간 태그만 있고 자동 무효화 없음)
+
+## Context Templates (get_context 포맷)
+
+`get_context` 도구의 출력 포맷을 클라이언트별로 커스터마이징. Zep의 Context Templates 패턴을 차용했다.
+
+| 포맷 | 설명 | 용도 |
+|------|------|------|
+| `default` | `## Knowledge Graph Context` + `### Search Results` + `### Related Entities` | 일반 대화 (기존 동작) |
+| `compact` | 한 줄 요약. 각 결과를 한 줄로. 엔티티만 | 토큰 절약, 간결한 컨텍스트 |
+| `json` | JSON 구조. `{"query":"...","results":[...],"related":[...]}` | 프로그래밍 접근, 후처리 |
+| `detailed` | 전체 내용. truncate 없음. 1-hop 관계 전체 | 상세 분석, 디버깅 |
+
+### 구현
+
+- `get_context` 도구에 `format` string 파라미터 추가 (기본 `"default"`)
+- `formatGetContext` → `formatGetContextDefault`/`formatGetContextCompact`/`formatGetContextJSON`/`formatGetContextDetailed` 4개 함수로 분리
+- `compact`: 각 결과를 80자 truncate, 관계는 `Source → Target (relation)` 한 줄
+- `json`: `contextBlock` 구조체 (Query, Results, Related) → `json.Marshal`
+- `detailed`: 결과 내용 truncate 없음, 관계 description 전체 출력
+
+## 다중 에이전트 지원 패턴 (조사 기반)
+
+`multi-agent-knowledge-memory-services-survey.md`의 11개 서비스 비교 분석을 기반으로, 다중 에이전트 지원 패턴을 정리한다.
+
+### 패턴 비교
+
+| 패턴 | 구현 서비스 | 동작 방식 | 우리의 채택 |
+|------|------------|----------|------------|
+| **group_id 네임스페이스** | Zep/Graphiti, Memary | 그래프 DB에 group_id 필드로 에이전트별 네임스페이스 분리 | ✅ 채택 (T28) |
+| **user_id/agent_id 스코핑** | Mem0 | user_id / agent_id / app_id / run_id로 메모리 스코핑 | ⚠️ group_id로 단순화 |
+| **Shared Memory Blocks** | Letta | 하나의 메모리 블록을 여러 에이전트에 동시 attach | ❌ 미채택 (외부 지식 그래프 모델) |
+| **자동 Context Block 조립** | Zep | `get_user_context()` 호출 시 자동 검색 + 조립 | ✅ 부분 채택 (`get_context` 도구) |
+| **Context Templates** | Zep | Jinja-like 템플릿으로 컨텍스트 형식 제어 | ✅ 채택 (T30, 단순화된 4포맷) |
+| **bi-temporal fact management** | Zep/Graphiti | 팩트의 시간적 유효성(valid_at~invalid_at) 추적 | ✅ 채택 (T29) |
+| **Multi Graphs** | Memary | FalkorDB graph ID로 에이전트별 그래프 분리 | ⚠️ 단일 DB + group_id로 대체 |
+
+### Zep/Graphiti (가장 참고한 서비스)
+
+- **group_id 네임스페이스**: 그래프 DB에 group_id로 에이전트별 그래프 분리 → 우리의 T28 기반
+- **bi-temporal context graph**: 팩트의 시간적 유효성(valid_at~invalid_at) 추적, 변경 시 이전 팩트 무효화(삭제 아님) → 우리의 T29 기반
+- **Context Block 자동 조립**: `get_user_context()` 한 호출로 prefetch + 조립 + 주입 → 우리의 `get_context` 도구 기반
+- **Context Templates**: 커스텀 템플릿으로 조립 형식 제어 (`%{user_summary}`, `%{edges limit=10}`) → 우리의 T30 기반 (Jinja 대신 4개 고정 포맷)
+- **Episode 기반 provenance**: 모든 팩트의 출처 추적 → 향후 검토
+
+### Mem0
+
+- **user_id/agent_id/app_id/run_id 스코핑**: 여러 에이전트가 같은 Mem0 계정 공유 → 우리는 group_id로 단순화 (단일 네임스페이스 식별자)
+- **MCP 클라우드 서버 + `npx mcp-add` 한 줄 설치**: 다중 클라이언트 동시 설정 → 향후 검토
+- **시간 인식 검색(temporal reasoning)**: 시간에 따른 메모리 변화 추적 → T29로 부분 채택
+
+### Letta
+
+- **Shared Memory Blocks**: 하나의 메모리 블록을 여러 에이전트에 동시 attach → 미채택 (우리는 외부 지식 그래프 모델, 에이전트 내부 상태가 아님)
+- **Core Memory vs Archival Memory 계층화**: 중요도에 따른 컨텍스트 관리 → 향후 검토
+- **에이전트가 자신의 메모리를 도구로 수정**: create_node/create_edge/add_observation 도구로 부분 채택
+
+### 우리의 차별점
+
+- **풍부한 사전 구축 KG**: 73K nodes/305K edges/23K VDB chunks는 대부분의 서비스가 "에이전트가 대화에서 자동 구축"하는 것과 달리, 사전 큐레이션된 풍부한 지식
+- **의미적 도구**: raw Cypher가 아닌 search/get_node/hop/get_context 등 LLM 친화적 도구
+- **stdio + HTTP 듀얼 transport**: 이미 지원 (Neo4j Labs MCP와 동일)
+- **Hermes prefetch**: 이미 구현된 자동 주입 패턴 (다른 에이전트로 확장이 과제)

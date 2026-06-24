@@ -103,6 +103,14 @@
 - ✅ Neo4j ACID 트랜잭션으로 멀티 에이전트 동시 쓰기 지원
 - ✅ Neo4j bind mount 전환 — Docker named volume `neo4j-kg-data` → 로컬 폴더 `workspace/neo4j-data` (백업/검사/영속성/이식성 개선, 1.6GB)
 
+### 다중 에이전트 지원 + Temporal + Context Templates (2026-06-24, 조사 기반)
+
+`multi-agent-knowledge-memory-services-survey.md`의 11개 서비스 비교 분석을 기반으로, Zep/Graphiti의 핵심 패턴 3가지를 채택했다.
+
+- ✅ **group_id 네임스페이스** (T28) — 에이전트별 그래프 분리. `Node.GroupID` 필드, `Neo4jGraphStore.GroupID`/`groupIDOrDefault()`, 모든 Cypher에 `AND e.group_id = $group_id` 필터, `ensureSchema` 마이그레이션 (`SET e.group_id = 'default'`), MCP 도구 8개 전부 `group_id` 파라미터 추가, `withGroupID()` 헬퍼 (일시적 설정 + defer 복원). Graphiti group_id 패턴 차용. 검증: `agent-claude` 그룹에서 create_node → `default` 그룹에서 search 시 안 보임
+- ✅ **Temporal 기능** (T29) — valid_at/invalid_at 추적. `UpsertEdge`에서 같은 source+target+relation 기존 엣지 `valid_to` 무효화 후 새 엣지 MERGE, `Search1Hop`/`Search2Hop`/`GetNodeEdges`/`SearchNodesByKeywords2Hop`에 temporal 필터 (`WHERE r.valid_to IS NULL OR r.valid_to = '' OR r.valid_to > $now`), MCP `search`/`hop`에 `include_historical` 파라미터 추가. Graphiti bi-temporal 패턴 차용
+- ✅ **Context Templates** (T30) — `get_context` 도구에 `format` 파라미터 추가 (default/compact/json/detailed), `formatGetContext` → 4개 함수 분리 (`formatGetContextDefault`/`Compact`/`JSON`/`Detailed`). Zep Context Templates 패턴 차용. 검증: compact, json 포맷 실제 MCP 호출로 확인
+
 ## TODO (2026-06-24 신규)
 
 ### Neo4j native fulltext 검증
@@ -143,3 +151,28 @@
 ### 기존 TODO (유지)
 - ⏳ 별칭 정규화 확장: AROBOT↔AeiROBOT 등 변형 자동 매핑
 - ⏳ VDB 청크 품질 개선: Slack 97% 과대 점유 구조 개선
+
+## 조사 기반 향후 방향성 (2026-06-24)
+
+`multi-agent-knowledge-memory-services-survey.md`의 11개 서비스 비교 분석에서 도출된 향후 방향성.
+
+### 단기 (즉시 적용 가능)
+
+- ⏳ **include_historical 파라미터 실제 동작 구현**: 현재 `search`/`hop`의 `include_historical` 파라미터는 받지만 temporal 필터는 항상 적용됨. `true`일 때 temporal 필터를 제거하는 로직 추가 필요 (T40)
+- ⏳ **group_id 기반 접근 제어**: 에이전트별 권한 분리. 현재는 group_id로 필터링만 하고 권한 제어는 없음 (T41)
+- ⏳ **MCP 도구 설명 최적화**: search/get_context 도구 설명에 "대화 시작 시 항상 먼저 호출" 명시 → Claude Desktop/Cursor에서 자동 호출 유도
+- ⏳ **클라이언트별 설정 가이드 보완**: Claude Desktop, Cursor, VS Code용 MCP 설정 JSON 템플릿 제공 (현재 `docs/mcp-client-setup.md`에 있으나 지속 업데이트)
+
+### 중기
+
+- ⏳ **Zep 스타일 자동 Context Block**: `get_context` 도구를 더 지능화 — 최근 메시지 기반 자동 relevance detection, semantic + full-text + BFS 결합 검색, P95 < 200ms 목표
+- ⏳ **HTTP transport 클라우드 배포**: AWS ECS / Azure Container Apps 배포 (Neo4j Labs MCP 클라우드 배포 가이드 참고)
+- ⏳ **Episode 기반 provenance**: 모든 팩트의 출처 추적 (Graphiti 패턴). 현재는 `source` 필드만 있고 상세 provenance 추적 없음
+- ⏳ **Mem0 스타일 MCP 클라우드 서버 + 한 줄 설치**: `npx mcp-add` 패턴으로 다중 클라이언트 동시 설정 간소화
+
+### 장기
+
+- ⏳ **Letta 스타일 Core Memory vs Archival Memory 계층화**: 중요도에 따른 컨텍스트 관리. 핵심 지식은 항상 컨텍스트에, 부가 지식은 검색 시에만
+- ⏳ **Zep 스타일 Jinja-like Context Templates**: 현재 4개 고정 포맷(default/compact/json/detailed)에서 사용자 정의 템플릿으로 확장 (`%{edges limit=10}`, `%{entities limit=5}` 등)
+- ⏳ **Mem0 스타일 시간 인식 검색 강화**: "2023년에 X가 Y에서 일했다" 같은 시점 기반 질의. 현재 temporal 필터는 현재 유효한 것만 반환하지만, 특정 시점의 유효한 팩트 조회 기능 추가
+- ⏳ **다중 에이전트 협업 패턴**: 여러 에이전트가 같은 group_id를 공유하여 협업, 또는 다른 group_id 간 선택적 지식 공유 (Letta Shared Blocks + Graphiti group_id 결합)

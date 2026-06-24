@@ -147,7 +147,10 @@ hyuncello-kg mcp                       kg-mcp.hyuncello.com
   ↓ stdin/stdout                          ↓ cloudflared 터널
 MCP 서버 (Go)                          localhost:9100/mcp
   ↓                                       ↓
-  도구: search, get_node, hop, stats (4개, stdio/HTTP 공통)
+  도구: get_context, search, get_node, hop,
+        create_node, create_edge, add_observation, stats
+        (8개, stdio/HTTP 공통)
+        group_id 네임스페이스 + temporal 필터 + context templates
 ```
 
 - **stdio transport**: `hyuncello-kg mcp` — 로컬 에이전트 직접 연결
@@ -155,3 +158,6 @@ MCP 서버 (Go)                          localhost:9100/mcp
 - **launchd 서비스**: `com.hyuncello.kg-mcp` plist, `127.0.0.1:9100` 바인딩, `KeepAlive=true`, `RunAtLoad=true`
 - **cloudflared 터널**: `kg-mcp.hyuncello.com` → `localhost:9100` 라우팅 (외부 에이전트 접속)
 - **인증**: 현재 없음 (CF Access 또는 API key 추가 가능)
+- **group_id**: 모든 읽기/쓰기 도구에 `group_id` 파라미터 (기본 `"default"`). `withGroupID()` 헬퍼로 `Neo4jGraphStore.GroupID`를 일시적으로 설정하고 `defer`로 복원. 에이전트별 그래프 분리
+- **temporal**: `search`/`hop`에 `include_historical` 파라미터 (기본 false = 현재 유효한 엣지만). `UpsertEdge` 시 기존 엣지 `valid_to` 무효화
+- **context templates**: `get_context`에 `format` 파라미터 (default/compact/json/detailed)

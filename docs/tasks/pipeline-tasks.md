@@ -33,17 +33,22 @@
 | T26.5 | Hermes 대화 sync_turn ingest (alembic) | ✅ 완료 — 매 턴 종료 시 대화 내용 → LLM 추출 → KG upsert (`source="hermes"`, 노드 574/엣지 691) |
 | T27 | MCP HTTP transport (Streamable HTTP) + launchd 서비스 | ✅ 완료 — `--transport http --addr :9100`, `com.hyuncello.kg-mcp` plist, cloudflared 터널 (`kg-mcp.hyuncello.com`) |
 | T27.5 | Neo4j bind mount 전환 | ✅ 완료 — Docker named volume `neo4j-kg-data` → 로컬 폴더 `workspace/neo4j-data` (1.6GB) |
+| T28 | group_id 네임스페이스 (에이전트별 그래프 분리) | ✅ 완료 — `Node.GroupID`, `Neo4jGraphStore.GroupID`/`groupIDOrDefault()`, 모든 Cypher에 `AND e.group_id = $group_id` 필터, `ensureSchema` 마이그레이션 (`SET e.group_id = 'default'`), MCP 도구 8개 전부 `group_id` 파라미터 추가, `withGroupID()` 헬퍼 (일시적 설정 + defer 복원). Graphiti group_id 패턴 차용 |
+| T29 | Temporal 기능 (valid_at/invalid_at 추적) | ✅ 완료 — `UpsertEdge`에서 같은 source+target+relation 기존 엣지 `valid_to` 무효화 후 새 엣지 MERGE, `Search1Hop`/`Search2Hop`/`GetNodeEdges`/`SearchNodesByKeywords2Hop`에 temporal 필터 (`WHERE r.valid_to IS NULL OR r.valid_to = '' OR r.valid_to > $now`), MCP `search`/`hop`에 `include_historical` 파라미터 추가. Graphiti bi-temporal 패턴 차용 |
+| T30 | Context Templates (get_context 포맷) | ✅ 완료 — `get_context` 도구에 `format` 파라미터 추가 (default/compact/json/detailed), `formatGetContext` → 4개 함수 분리 (`formatGetContextDefault`/`Compact`/`JSON`/`Detailed`). Zep Context Templates 패턴 차용 |
 
 ## 대기
 
 | ID | 작업 | 상태 |
 |----|------|------|
-| T28 | Neo4j native fulltext 검증 (한국어 CJK analyzer) | ⏳ 대기 |
-| T29 | 하이브리드 단일 Cypher UNION (Go RRF → Cypher UNION) | ⏳ 대기 |
-| T30 | 배치 ingest 병렬화 (LLM 병렬 + Neo4j 동시 쓰기) | ⏳ 대기 |
-| T31 | 재수집 (GLM-5.2 + 한국어 프롬프트 + Linear/Notion 본문) | ⏳ 대기 |
-| T32 | RSS 실제 수집 (Engineering Blogs OPML + awesome-devblog) | ⏳ 대기 |
-| T33 | JSON parse retry 로직 (GLM-5.2-Instant JSON 오류) | ⏳ 대기 |
-| T34 | Neo4j GDS 커뮤니티 감지 (Go Louvain → GDS) | ⏳ 대기 |
-| T35 | 별칭 정규화 확장 (AROBOT↔AeiROBOT 등) | ⏳ 대기 |
-| T36 | VDB 청크 품질 개선 (Slack 과대 점유 구조) | ⏳ 대기 |
+| T31 | Neo4j native fulltext 검증 (한국어 CJK analyzer) | ⏳ 대기 |
+| T32 | 하이브리드 단일 Cypher UNION (Go RRF → Cypher UNION) | ⏳ 대기 |
+| T33 | 배치 ingest 병렬화 (LLM 병렬 + Neo4j 동시 쓰기) | ⏳ 대기 |
+| T34 | 재수집 (GLM-5.2 + 한국어 프롬프트 + Linear/Notion 본문) | ⏳ 대기 |
+| T35 | RSS 실제 수집 (Engineering Blogs OPML + awesome-devblog) | ⏳ 대기 |
+| T36 | JSON parse retry 로직 (GLM-5.2-Instant JSON 오류) | ⏳ 대기 |
+| T37 | Neo4j GDS 커뮤니티 감지 (Go Louvain → GDS) | ⏳ 대기 |
+| T38 | 별칭 정규화 확장 (AROBOT↔AeiROBOT 등) | ⏳ 대기 |
+| T39 | VDB 청크 품질 개선 (Slack 과대 점유 구조) | ⏳ 대기 |
+| T40 | include_historical 파라미터 실제 동작 구현 (현재 파라미터만 받고 temporal 필터는 항상 적용) | ⏳ 대기 |
+| T41 | group_id 기반 접근 제어 (에이전트별 권한 분리) | ⏳ 대기 |

@@ -43,7 +43,9 @@ Go 코어 + Python provider 래퍼 구조. 추출은 LLM(LightRAG 단일 패스)
 │  │  HTTP : hyuncello-kg mcp --transport http --addr :9100     │ │
 │  │       → http://localhost:9100/mcp                          │ │
 │  │       → https://kg-mcp.hyuncello.com/mcp (cloudflared)     │ │
-│  │  도구: search, get_node, hop, stats                        │ │
+│  │  도구: get_context, search, get_node, hop,                 │ │
+│  │        create_node, create_edge, add_observation, stats    │ │
+│  │  (8개, group_id 네임스페이스 + temporal + context templates) │ │
 │  └────────────────────────────────────────────────────────────┘ │
 │                                                                  │
 │  ┌─ Query Pipeline ───────────────────────────────────────────┐ │
@@ -166,6 +168,9 @@ hyuncello-kg mcp
 hyuncello-kg mcp --transport http --addr :9100
 #   엔드포인트: http://localhost:9100/mcp
 #   외부 (cloudflared 터널): https://kg-mcp.hyuncello.com/mcp
+#   도구 (8개): get_context, search, get_node, hop,
+#              create_node, create_edge, add_observation, stats
+#   group_id 네임스페이스 + temporal 필터 + context templates
 
 # 통계
 hyuncello-kg stats --json
@@ -176,11 +181,11 @@ hyuncello-kg version
 
 ### ResolveNodeID (3단계 리졸브)
 
-`get-node`와 `hop`은 이름 또는 UUID로 노드를 찾는다:
+`get-node`와 `hop`은 이름 또는 UUID로 노드를 찾는다. 모든 단계에서 `group_id`로 필터링하여 해당 에이전트 그룹의 노드만 매칭한다:
 
-1. **UUID 정확 매치**: `WHERE id = $1`
-2. **description 정확 매치**: `WHERE description = $1`
-3. **description 부분 매치**: `WHERE description ILIKE '%'||$1||'%'`
+1. **UUID 정확 매치**: `WHERE id = $1 AND e.group_id = $group_id`
+2. **description 정확 매치**: `WHERE description = $1 AND e.group_id = $group_id`
+3. **description 부분 매치**: `WHERE description ILIKE '%'||$1||'%' AND e.group_id = $group_id`
 
 ---
 
@@ -236,6 +241,9 @@ hyuncello_kg/
 │   ├── stores.go             #   스토어 초기화 (Neo4j 우선, DuckDB fallback)
 │   ├── migrate.go            #   DuckDB → Neo4j 마이그레이션 도구
 │   ├── mcp.go                #   MCP 서버 (mark3labs/mcp-go v0.55.0)
+│   │                         #   8개 도구: get_context, search, get_node, hop,
+│   │                         #   create_node, create_edge, add_observation, stats
+│   │                         #   group_id 네임스페이스 + temporal + context templates
 │   ├── main_test.go          #   단위 테스트
 │   ├── phase3_tdd_test.go    #   reindex 삭제 검증
 │   ├── phase5_tdd_test.go    #   E2E 통합 테스트
@@ -243,7 +251,7 @@ hyuncello_kg/
 │
 ├── internal/
 │   ├── model/                 # 도메인 모델
-│   │   ├── node.go            #   Node (id, type, description, source, ...)
+│   │   ├── node.go            #   Node (id, type, description, source, group_id, ...)
 │   │   ├── edge.go            #   Edge (source_id, target_id, relation, ...)
 │   │   ├── chunk.go           #   Chunk (source_uri, content, doc_id, ...)
 │   │   └── result.go          #   SearchResult, QueryResult, HopResult
@@ -252,7 +260,7 @@ hyuncello_kg/
 │   │   ├── graph_store.go     #   GraphStore 인터페이스
 │   │   ├── vector_store.go    #   VectorStore 인터페이스
 │   │   ├── search_store.go    #   SearchStore 인터페이스 (검색 추상화)
-│   │   ├── neo4j_graph.go     #   Neo4j 구현 (Entity/RELATES_TO/Chunk/Community)
+│   │   ├── neo4j_graph.go     #   Neo4j 구현 (Entity/RELATES_TO/Chunk/Community, group_id 네임스페이스, temporal)
 │   │   ├── neo4j_vector.go   #   Neo4j 구현 (HNSW vector index, 1024dim)
 │   │   ├── neo4j_search.go   #   Neo4j fulltext 검색 (Lucene BM25)
 │   │   ├── duckdb_graph.go    #   DuckDB 구현 (fallback)
@@ -357,9 +365,9 @@ hyuncello_kg/
 
 | 라벨/타입 | 속성 | 설명 |
 |-----------|------|------|
-| `:Entity` | id, type, description, source, category, confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count | 엔티티 노드 (DuckDB `nodes`와 동일 스키마) |
+| `:Entity` | id, type, description, source, category, confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count, **group_id** | 엔티티 노드 (DuckDB `nodes`와 동일 스키마 + group_id). `group_id`는 에이전트별 그래프 네임스페이스 (기본 `"default"`, Neo4j에만 저장) |
 | `:Chunk` | chunk_id, source, source_uri, content, embedding, doc_id, chunk_index, content_hash, seen_token, created_at | VDB 청크 (DuckDB `vdb`와 동일) |
-| `:RELATES_TO` | id, relation, description, weight, source, category, confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, conflict_resolution, competing | 엔티티 간 관계 (DuckDB `edges`와 동일) |
+| `:RELATES_TO` | id, relation, description, weight, source, category, confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, conflict_resolution, competing | 엔티티 간 관계 (DuckDB `edges`와 동일). **Temporal**: `valid_from`/`valid_to`로 시간적 유효성 추적, `UpsertEdge` 시 기존 엣지 `valid_to` 무효화 후 새 엣지 생성 |
 | `:Community` | id, level, parent_id, node_count, edge_count, modularity, created_at | 커뮤니티 |
 | `:HAS_MEMBER` | — | `(Community)-[:HAS_MEMBER]->(Entity)` |
 | `:CommunityReport` | community_id, title, summary, key_entities, created_at | 커뮤니티 리포트 |
@@ -383,6 +391,8 @@ hyuncello_kg/
     password: ""  # NEO4J_PASSWORD env var에서 읽음
   ```
 - **동시 쓰기**: Neo4j ACID 트랜잭션으로 멀티 에이전트 동시 쓰기 지원 (DuckDB는 단일 쓰기 잠금이었음)
+- **group_id 네임스페이스**: `:Entity` 노드에 `group_id` 속성 (기본 `"default"`). 에이전트별 그래프 분리. `ensureSchema`에서 기존 데이터 마이그레이션 (`SET e.group_id = 'default'`). 모든 Cypher 쿼리에 `AND e.group_id = $group_id` 필터. DuckDB fallback에서는 무시 (공유 지식)
+- **Temporal**: `:RELATES_TO` 엣지의 `valid_from`/`valid_to`로 시간적 유효성 추적. `UpsertEdge` 시 같은 source+target+relation의 기존 엣지 `valid_to`를 현재 시간으로 설정 (무효화) 후 새 엣지 생성. 검색 시 `WHERE (r.valid_to IS NULL OR r.valid_to = '' OR r.valid_to > $now)` 필터로 현재 유효한 엣지만 반환
 
 ---
 
@@ -446,6 +456,8 @@ hyuncello_kg/
 | seen_token | VARCHAR | 활성 청크 마킹 |
 
 > DuckDB는 fulltext 인덱스가 없으므로 keyword/graph search 시 Go BM25 fallback을 사용한다 (Score=0일 때).
+>
+> **group_id / temporal 미지원**: DuckDB fallback은 Neo4j의 group_id 네임스페이스와 temporal 기능을 사용하지 않는다 (공유 지식, 시간 태그만 있고 자동 무효화 없음). `Node.GroupID` 필드는 존재하지만 DuckDB 쿼리에서는 무시된다.
 
 ---
 
@@ -538,6 +550,11 @@ P0~P7(관계 추출, multi-hop, community detection, reranker, 토큰 예산, gl
 - ✅ Hermes 대화 sync_turn ingest (alembic) — 매 턴 종료 시 대화 내용에서 엔티티+관계 추출 → KG upsert (`source="hermes"`)
 - ✅ MCP HTTP transport (Streamable HTTP) + launchd 서비스 (`com.hyuncello.kg-mcp`, `127.0.0.1:9100`) + cloudflared 터널 (`kg-mcp.hyuncello.com`)
 - ✅ Neo4j bind mount 전환 (Docker named volume → 로컬 폴더 `workspace/neo4j-data`)
+- ✅ MCP 쓰기 도구 추가 — `create_node`, `create_edge`, `add_observation` (에이전트가 대화 중 새로운 지식을 KG에 추가)
+- ✅ MCP `get_context` 도구 추가 — 검색 + 1-hop 그래프 확장을 한 번에 수행 (Zep `get_user_context()` 패턴 참고)
+- ✅ group_id 네임스페이스 (T28) — 에이전트별 그래프 분리. `Node.GroupID`, 모든 Cypher에 `AND e.group_id = $group_id` 필터, MCP 도구 8개 전부 `group_id` 파라미터 추가. Graphiti group_id 패턴 차용
+- ✅ Temporal 기능 (T29) — valid_at/invalid_at 추적. `UpsertEdge`에서 기존 엣지 `valid_to` 무효화 후 새 엣지 MERGE, 검색에 temporal 필터, MCP `search`/`hop`에 `include_historical` 파라미터. Graphiti bi-temporal 패턴 차용
+- ✅ Context Templates (T30) — `get_context` 도구에 `format` 파라미터 추가 (default/compact/json/detailed). Zep Context Templates 패턴 차용
 
 **새 TODO**:
 - Neo4j native fulltext 검증 (한국어 CJK analyzer 적용 검토)
@@ -547,5 +564,9 @@ P0~P7(관계 추출, multi-hop, community detection, reranker, 토큰 예산, gl
 - RSS 실제 수집 (Engineering Blogs OPML + awesome-devblog YAML)
 - JSON parse retry 로직 (GLM-5.2-Instant JSON 포맷 오류)
 - Neo4j GDS 커뮤니티 감지 (현재 Go 메모리 Louvain → GDS로 대체)
+- include_historical 파라미터 실제 동작 구현 (현재 파라미터만 받고 temporal 필터는 항상 적용, T40)
+- group_id 기반 접근 제어 (에이전트별 권한 분리, T41)
+- Zep 스타일 자동 Context Block 지능화 (최근 메시지 기반 자동 relevance detection)
+- Episode 기반 provenance (모든 팩트의 출처 추적, Graphiti 패턴)
 
 상세는 `docs/roadmap.md` 참고.

@@ -64,7 +64,7 @@ Go 코어 + Python provider 래퍼의 2계층 구조. 추출은 LLM(LightRAG 단
 | `alembic [text]` | LLM 추출 → KG upsert (엔티티+관계, LightRAG 단일 패스) |
 | `migrate` | DuckDB → Neo4j 마이그레이션 (`--batch-size`, `--dry-run`) |
 | `community` | 커뮤니티 감지/조회/리포트 (`detect`/`list`/`show`/`report`) |
-| `mcp` | MCP 서버 (stdio + HTTP, mark3labs/mcp-go v0.55.0). `--transport stdio\|http`, `--addr :9100` |
+| `mcp` | MCP 서버 (stdio + HTTP, mark3labs/mcp-go v0.55.0). `--transport stdio\|http`, `--addr :9100`. 8개 도구 (get_context, search, get_node, hop, create_node, create_edge, add_observation, stats), group_id 네임스페이스 + temporal + context templates |
 | `stats` | KG 통계 (노드/엣지/VDB + 소스별 분포) |
 | `version` | 버전 정보 |
 
@@ -119,11 +119,11 @@ query → 4 goroutine 병렬:
 
 ## ResolveNodeID (3단계)
 
-`get-node`과 `hop`에서 노드 식별:
+`get-node`과 `hop`에서 노드 식별. 모든 단계에서 `group_id`로 필터링하여 해당 에이전트 그룹의 노드만 매칭한다.
 
-1. UUID 정확 매치: `WHERE id = $1`
-2. description 정확 매치: `WHERE description = $1`
-3. description 부분 매치: `WHERE description ILIKE '%'||$1||'%'`
+1. UUID 정확 매치: `WHERE id = $1 AND e.group_id = $group_id`
+2. description 정확 매치: `WHERE description = $1 AND e.group_id = $group_id`
+3. description 부분 매치: `WHERE description ILIKE '%'||$1||'%' AND e.group_id = $group_id`
 
 ## LLM 추출 (LightRAG 단일 패스)
 
@@ -164,6 +164,8 @@ type SearchStore interface {
 
 - `DuckDBGraphStore`와 `Neo4jGraphStore` 모두 `SearchStore`를 구현 (컴파일 타임 단언)
 - `NodeMatch.Score` / `VDBMatch.Score`: Neo4j fulltext의 경우 Lucene BM25 score, DuckDB의 경우 0 (Go fallback)
+- **group_id 필터**: Neo4j 구현에서 모든 검색 메서드가 `group_id`로 필터링 (`WHERE node.group_id = $group_id`). DuckDB 구현은 group_id 무시
+- **temporal 필터**: Neo4j 구현의 `GetNodeEdges`, `SearchNodesByKeywords2Hop`, `Search1Hop`, `Search2Hop`은 현재 유효한 엣지만 반환 (`WHERE r.valid_to IS NULL OR r.valid_to = '' OR r.valid_to > $now`). DuckDB 구현은 temporal 필터 미적용
 
 ## Neo4j 스키마
 
@@ -174,6 +176,8 @@ type SearchStore interface {
 - **Vector 인덱스**: `chunk_embedding` (HNSW, 1024dim, cosine)
 - **노드 라벨**: `:Entity`, `:Chunk`, `:Community`, `:CommunityReport`, `:IngestState`
 - **관계 타입**: `:RELATES_TO`, `:HAS_MEMBER`, `:HAS_REPORT`
+- **group_id**: `:Entity` 노드에 `group_id` 속성 추가 (기본 `"default"`). 에이전트별 그래프 분리. `ensureSchema`에서 기존 데이터 마이그레이션 (`SET e.group_id = 'default'`)
+- **Temporal**: `:RELATES_TO` 엣지의 `valid_from`/`valid_to`로 시간적 유효성 추적. `UpsertEdge` 시 같은 source+target+relation의 기존 엣지 `valid_to` 무효화 후 새 엣지 생성. 검색 시 `WHERE (r.valid_to IS NULL OR r.valid_to = '' OR r.valid_to > $now)` 필터
 
 ## DuckDB 스키마 (fallback)
 
@@ -184,6 +188,8 @@ type SearchStore interface {
 - **vdb**: chunk_id(PK), source_node_id, source, source_uri, content, embedding FLOAT[1024], created_at, doc_id, chunk_index, content_hash, seen_token
 
 > DuckDB는 fulltext 인덱스가 없으므로 keyword/graph search 시 Go BM25 fallback을 사용한다.
+>
+> **group_id / temporal 미지원**: DuckDB fallback은 Neo4j의 group_id 네임스페이스와 temporal 기능을 사용하지 않는다 (공유 지식, 시간 태그만 있고 자동 무효화 없음). `Node.GroupID` 필드는 존재하지만 DuckDB 쿼리에서는 무시된다.
 
 ## MCP 서버
 
@@ -197,8 +203,25 @@ type SearchStore interface {
 | HTTP (Streamable HTTP) | `hyuncello-kg mcp --transport http --addr :9100` | `http://localhost:9100/mcp` | 원격/외부 에이전트 연결 |
 
 - **프로토콜**: MCP 2025-03-26 Streamable HTTP
-- **도구** (stdio/HTTP 공통, 4개): `search`, `get_node`, `hop`, `stats`
+- **도구** (stdio/HTTP 공통, 8개): `get_context`, `search`, `get_node`, `hop`, `create_node`, `create_edge`, `add_observation`, `stats`
 - **인증**: 현재 없음 (CF Access 또는 API key 추가 가능)
+
+### 도구 파라미터 (group_id / temporal / format 지원)
+
+| 도구 | 파라미터 | 비고 |
+|------|----------|------|
+| `get_context` | `query`, `top_k=5`, `group_id="default"`, `format="default"` | 검색 + 1-hop 확장. `format`: default\|compact\|json\|detailed |
+| `search` | `query`, `top_k=10`, `mode=all`, `depth=1`, `rerank=false`, `group_id="default"`, `include_historical=false` | 3-way RRF. temporal 필터 |
+| `get_node` | `node_id`, `group_id="default"` | 노드 상세 조회 |
+| `hop` | `node_id`, `depth=1`, `top_k=10`, `group_id="default"`, `include_historical=false` | 그래프 순회. temporal 필터 |
+| `create_node` | `name`, `type=concept`, `source=mcp`, `group_id="default"` | 엔티티 생성 (group_id 지정) |
+| `create_edge` | `source_name`, `target_name`, `relation`, `description?`, `source=mcp`, `group_id="default"` | 관계 생성 (source/target을 group_id로 필터) |
+| `add_observation` | `node_name`, `observation`, `group_id="default"` | 관찰 추가 (대상을 group_id로 필터) |
+| `stats` | — | 통계 (group_id 미적용) |
+
+- **group_id**: 에이전트별 그래프 네임스페이스. `withGroupID(gs, groupID)` 헬퍼로 `Neo4jGraphStore.GroupID`를 일시적으로 설정하고 `defer`로 복원. DuckDB 백엔드인 경우 무시
+- **include_historical**: temporal 필터 제어 (기본 false = 현재 유효한 엣지만). 현재는 파라미터로만 받고 temporal 필터는 항상 적용 (T40에서 실제 동작 구현 예정)
+- **format**: `get_context` 출력 포맷. `formatGetContext` → 4개 함수 분리 (`formatGetContextDefault`/`Compact`/`JSON`/`Detailed`)
 
 ### 외부 노출 (launchd + cloudflared)
 
@@ -255,6 +278,11 @@ Python 3.10+ 호환 (`Optional[X]` 사용, `X | None` 불가).
 - ✅ Hermes 대화 sync_turn ingest (alembic) — 매 턴 종료 시 대화 내용에서 엔티티+관계 추출 → KG upsert (`source="hermes"`, 노드 574/엣지 691)
 - ✅ MCP HTTP transport (Streamable HTTP) — `--transport http --addr :9100`, launchd 서비스 (`com.hyuncello.kg-mcp`), cloudflared 터널 (`kg-mcp.hyuncello.com`)
 - ✅ Neo4j bind mount 전환 — Docker named volume `neo4j-kg-data` → 로컬 폴더 `workspace/neo4j-data` (백업/검사/영속성/이식성 개선)
+- ✅ MCP 쓰기 도구 추가 — `create_node`, `create_edge`, `add_observation` (에이전트가 대화 중 새로운 지식을 KG에 추가)
+- ✅ MCP `get_context` 도구 추가 — 검색 + 1-hop 그래프 확장을 한 번에 수행 (Zep `get_user_context()` 패턴 참고)
+- ✅ group_id 네임스페이스 (T28) — 에이전트별 그래프 분리. `Node.GroupID`, `Neo4jGraphStore.GroupID`/`groupIDOrDefault()`, 모든 Cypher에 `AND e.group_id = $group_id` 필터, MCP 도구 8개 전부 `group_id` 파라미터 추가, `withGroupID()` 헬퍼. Graphiti group_id 패턴 차용
+- ✅ Temporal 기능 (T29) — valid_at/invalid_at 추적. `UpsertEdge`에서 기존 엣지 `valid_to` 무효화 후 새 엣지 MERGE, `Search1Hop`/`Search2Hop`/`GetNodeEdges`/`SearchNodesByKeywords2Hop`에 temporal 필터, MCP `search`/`hop`에 `include_historical` 파라미터. Graphiti bi-temporal 패턴 차용
+- ✅ Context Templates (T30) — `get_context` 도구에 `format` 파라미터 추가 (default/compact/json/detailed), 4개 포맷 함수 분리. Zep Context Templates 패턴 차용
 
 ### 새 TODO
 
@@ -265,6 +293,10 @@ Python 3.10+ 호환 (`Optional[X]` 사용, `X | None` 불가).
 - ⏳ RSS 실제 수집 (Engineering Blogs OPML + awesome-devblog YAML)
 - ⏳ JSON parse retry 로직 (GLM-5.2-Instant JSON 포맷 오류)
 - ⏳ Neo4j GDS 커뮤니티 감지 (현재 Go 메모리 Louvain → GDS로 대체)
+- ⏳ include_historical 파라미터 실제 동작 구현 (현재 파라미터만 받고 temporal 필터는 항상 적용, T40)
+- ⏳ group_id 기반 접근 제어 (에이전트별 권한 분리, T41)
+- ⏳ Zep 스타일 자동 Context Block 지능화 (최근 메시지 기반 자동 relevance detection, T40 이후)
+- ⏳ Episode 기반 provenance (모든 팩트의 출처 추적, Graphiti 패턴)
 
 ### 유지 결정 (변경 안 함)
 

@@ -206,12 +206,15 @@ class HyuncelloKGMemoryProvider:
 
     def prefetch(self, query: str, *, session_id: str = "", **kwargs) -> str:
         """대화 시작 시 KG에서 관련 컨텍스트 prefetch"""
+        logger.info(f"prefetch: query='{query[:80]}' session={session_id}")
         result = self._go_call("query", query, "--json", "--top-k", "5")
         if result is None or not isinstance(result, dict):
+            logger.warning(f"prefetch: no result for query='{query[:80]}'")
             return ""
 
         results = result.get("search_results", [])
         if not results:
+            logger.info(f"prefetch: empty results for query='{query[:80]}'")
             return ""
 
         lines = ["[KG Prefetch] 관련 지식:"]
@@ -221,6 +224,7 @@ class HyuncelloKGMemoryProvider:
             score = r.get("score", 0)
             lines.append(f"  [{src}] {content} (score={score:.4f})")
 
+        logger.info(f"prefetch: returning {len(results)} results for query='{query[:80]}'")
         return "\n".join(lines) + "\n"
 
     def queue_prefetch(self, query: str, *, session_id: str = "", **kwargs) -> None:
@@ -233,7 +237,20 @@ class HyuncelloKGMemoryProvider:
         self._prefetch_thread = threading.Thread(target=_do_prefetch, daemon=True, name="kg-prefetch")
         self._prefetch_thread.start()
 
-    def alembic(self, user_content: str, assistant_content: str, *, session_id: str = "", messages=None, **kwargs) -> None:
+    def sync_turn(
+        self,
+        user_content: str,
+        assistant_content: str,
+        *,
+        session_id: str = "",
+        messages=None,
+        **kwargs,
+    ) -> None:
+        """Persist a completed turn to the KG (Hermes calls this after each turn).
+
+        Delegates to the alembic pipeline: extract entities/relations from
+        the user message and upsert into the KG.
+        """
         if self._shutdown_flag:
             return
         if not self._config.get("auto_sync", True):
@@ -243,14 +260,13 @@ class HyuncelloKGMemoryProvider:
         if not user_content or len(user_content.strip()) < 5:
             return
 
-        # Go alembic 서브커맨드: extract → insert 전체 파이프라인
         def _do_sync():
             try:
                 result = self._go_call("alembic", user_content, "--json")
                 if result:
-                    logger.info(f"alembic: extracted={result.get('extracted',0)}, inserted={result.get('inserted',0)}, updated={result.get('updated',0)}")
+                    logger.info(f"sync_turn: extracted={result.get('extracted',0)}, inserted={result.get('inserted',0)}, updated={result.get('updated',0)}")
             except Exception as e:
-                logger.error(f"alembic 오류: {e}")
+                logger.error(f"sync_turn error: {e}")
 
         self._sync_thread = threading.Thread(target=_do_sync, daemon=True, name="kg-sync")
         self._sync_thread.start()

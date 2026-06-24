@@ -9,10 +9,28 @@ import (
 
 // Config holds all application configuration.
 type Config struct {
-	DBPath    string       `yaml:"db_path"`
-	Embedding EmbeddingCfg `yaml:"embedding"`
-	Server    ServerCfg    `yaml:"server"`
-	NER       NERCfg       `yaml:"ner"`
+	DBPath       string       `yaml:"db_path"`
+	Embedding    EmbeddingCfg `yaml:"embedding"`
+	LLM          LLMCfg       `yaml:"llm"`
+	Server       ServerCfg    `yaml:"server"`
+	NER          NERCfg       `yaml:"ner"`
+	TemplatesDir string       `yaml:"templates_dir"`
+	Neo4j        Neo4jCfg     `yaml:"neo4j"`
+}
+
+// Neo4jCfg configures the Neo4j connection (optional — when URI is set, the
+// CLI uses Neo4j instead of DuckDB).
+type Neo4jCfg struct {
+	URI      string `yaml:"uri"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+}
+
+// LLMCfg configures the LLM API endpoint for relation extraction.
+type LLMCfg struct {
+	APIBase string `yaml:"api_base"`
+	Model   string `yaml:"model"`
+	APIKey  string `yaml:"api_key"`
 }
 
 // EmbeddingCfg configures the embedding API endpoint.
@@ -40,8 +58,11 @@ const (
 	DefaultEmbedAPI     = "https://llm.arobot4all.dev/v1"
 	DefaultEmbedModel   = "KURE-v1"
 	DefaultDimension    = 1024
-	DefaultNERGlinerURL = "http://localhost:9999"
-	DefaultNERKiwiURL   = "http://localhost:9998"
+	DefaultLLMAPI       = "https://llm.arobot4all.dev/v1"
+	DefaultLLMModel     = "GLM-5.2-Instant"
+	DefaultNERGlinerURL  = "http://localhost:9999"
+	DefaultNERKiwiURL    = "http://localhost:9998"
+	DefaultTemplatesDir  = "~/.hermes/plugins/hyuncello_kg/templates"
 )
 
 // Load reads configuration from YAML file and environment variables.
@@ -54,10 +75,15 @@ func Load(path string) (*Config, error) {
 			Model:     DefaultEmbedModel,
 			Dimension: DefaultDimension,
 		},
+		LLM: LLMCfg{
+			APIBase: DefaultLLMAPI,
+			Model:   DefaultLLMModel,
+		},
 		NER: NERCfg{
 			GlinerURL: DefaultNERGlinerURL,
 			KiwiURL:   DefaultNERKiwiURL,
 		},
+		TemplatesDir: expandHome(DefaultTemplatesDir),
 	}
 
 	// Try YAML file
@@ -68,6 +94,9 @@ func Load(path string) (*Config, error) {
 				return nil, fmt.Errorf("parse config YAML: %w", err)
 			}
 			cfg.DBPath = expandHome(cfg.DBPath)
+			if cfg.TemplatesDir != "" {
+				cfg.TemplatesDir = expandHome(cfg.TemplatesDir)
+			}
 		}
 	}
 
@@ -77,6 +106,9 @@ func Load(path string) (*Config, error) {
 		if data, err := os.ReadFile(autoPath); err == nil {
 			yaml.Unmarshal(data, cfg)
 			cfg.DBPath = expandHome(cfg.DBPath)
+			if cfg.TemplatesDir != "" {
+				cfg.TemplatesDir = expandHome(cfg.TemplatesDir)
+			}
 		}
 	}
 
@@ -98,6 +130,41 @@ func Load(path string) (*Config, error) {
 	}
 	if v := os.Getenv("HYKG_NER_KIWI_URL"); v != "" {
 		cfg.NER.KiwiURL = v
+	}
+	if v := os.Getenv("HYKG_LLM_API_BASE"); v != "" {
+		cfg.LLM.APIBase = v
+	}
+	if v := os.Getenv("HYKG_LLM_MODEL"); v != "" {
+		cfg.LLM.Model = v
+	}
+	if v := os.Getenv("HYKG_LLM_API_KEY"); v != "" {
+		cfg.LLM.APIKey = v
+	}
+	// Fallback: AROBOT_API_KEY is the same key used for LLM API
+	if cfg.LLM.APIKey == "" {
+		if v := os.Getenv("AROBOT_API_KEY"); v != "" {
+			cfg.LLM.APIKey = v
+		}
+	}
+	// Fallback: embedding API key
+	if cfg.Embedding.APIKey == "" {
+		if v := os.Getenv("AROBOT_API_KEY"); v != "" {
+			cfg.Embedding.APIKey = v
+		}
+	}
+	if v := os.Getenv("HYKG_TEMPLATES_DIR"); v != "" {
+		cfg.TemplatesDir = expandHome(v)
+	}
+
+	// Neo4j env overrides
+	if v := os.Getenv("NEO4J_URI"); v != "" {
+		cfg.Neo4j.URI = v
+	}
+	if v := os.Getenv("NEO4J_USERNAME"); v != "" {
+		cfg.Neo4j.Username = v
+	}
+	if v := os.Getenv("NEO4J_PASSWORD"); v != "" {
+		cfg.Neo4j.Password = v
 	}
 
 	return cfg, nil

@@ -10,7 +10,7 @@ from .hermes import HyuncelloKGMemoryProvider
 
 def register(ctx):
     """Hermes plugin registration entrypoint."""
-    ctx.register_memory_provider(HyuncelloKGMemoryProvider)
+    ctx.register_memory_provider(HyuncelloKGMemoryProvider())
 
 
 __all__ = ["HyuncelloKGMemoryProvider", "register"]

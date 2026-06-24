@@ -33,3 +33,4 @@ bin/
 *.duckdb
 *.duckdb.wal
 .hermes/
+/hyuncello-kg

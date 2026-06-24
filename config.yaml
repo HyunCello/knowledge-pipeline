@@ -12,8 +12,8 @@ paths:
   notion_state: "data/notion_state.json"
 
 models:
-  llm: "GLM-5.1"
-  llm_fast: "GLM-5.1-Instant"
+  llm: "GLM-5.2"
+  llm_fast: "GLM-5.2-Instant"
   embed: "KURE-v1"
   api_base: "https://llm.arobot4all.dev/v1"
   embed_dim: 1024
@@ -120,3 +120,10 @@ ner:
   #   ≥0.8  → auto-accept
   #   0.5-0.8 → candidate (needs confirmation)
   #   <0.5  → discard
+
+# Neo4j (optional — when uri is set, the CLI uses Neo4j instead of DuckDB).
+# Password is read from NEO4J_PASSWORD env var or .env file.
+neo4j:
+  uri: "bolt://localhost:7687"
+  username: "neo4j"
+  password: ""

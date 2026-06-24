@@ -28,6 +28,7 @@ func main() {
 		flagQueryMode         string
 		flagDBPath            string
 		flagGleaning          int
+		flagExtractMode        string
 		flagReportAll         bool
 		flagReportConcurrency int
 		flagRerank            bool
@@ -278,7 +279,7 @@ Results are printed as JSON to stdout when --json is set.`,
 	// --- extract ---
 	extractCmd := &cobra.Command{
 		Use:   "extract [text]",
-		Short: "Extract entities from text using LLM",
+		Short: "Extract entities from text (LLM or NER pipeline)",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := args[0]
@@ -288,16 +289,23 @@ Results are printed as JSON to stdout when --json is set.`,
 			}
 
 			var result *extract.ExtractResult
-			// LLM extraction (legacy NER pipeline removed)
-			ext := extract.NewLLMExtractor(cfg.LLM.APIBase, cfg.LLM.Model, cfg.LLM.APIKey)
-			if flagGleaning > 0 {
-				n := flagGleaning
-				if n > 3 {
-					n = 3
+
+			if flagExtractMode == "ner" {
+				// NER pipeline (GLiNER + Kiwi, 2-tier)
+				pe := extract.NewPipelineExtractor(cfg.NER.GlinerURL, cfg.NER.KiwiURL)
+				result, err = pe.Extract(text)
+			} else {
+				// LLM extraction (default)
+				ext := extract.NewLLMExtractor(cfg.LLM.APIBase, cfg.LLM.Model, cfg.LLM.APIKey)
+				if flagGleaning > 0 {
+					n := flagGleaning
+					if n > 3 {
+						n = 3
+					}
+					ext.SetMaxGleaning(n)
 				}
-				ext.SetMaxGleaning(n)
+				result, err = ext.Extract(text)
 			}
-			result, err = ext.Extract(text)
 
 			if err != nil {
 				return fmt.Errorf("extract: %w", err)
@@ -318,6 +326,7 @@ Results are printed as JSON to stdout when --json is set.`,
 	}
 	extractCmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
 	extractCmd.Flags().IntVar(&flagGleaning, "gleaning", 0, "Max gleaning iterations (0=disabled, max 3)")
+	extractCmd.Flags().StringVar(&flagExtractMode, "mode", "llm", "Extraction mode: llm (default) | ner (GLiNER+Kiwi pipeline)")
 
 	// --- insert ---
 	var (

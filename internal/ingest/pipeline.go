@@ -275,22 +275,30 @@ func (p *IngestPipeline) UpsertStructuredNodes(ctx context.Context, nodes []mode
 		return 0, 0, nil
 	}
 
-	nodesUpserted := 0
-	for _, n := range nodes {
-		if _, err := p.GS.UpsertNode(&n); err != nil {
-			log.Printf("[pipeline] structured node upsert %s: %v", n.NodeID, err)
-			continue
+	nodesUpserted, err := p.GS.BulkUpsertNodes(nodes)
+	if err != nil {
+		log.Printf("[pipeline] bulk upsert nodes: %v (falling back to individual)", err)
+		// Fallback to individual upserts
+		for _, n := range nodes {
+			if _, err := p.GS.UpsertNode(&n); err != nil {
+				log.Printf("[pipeline] structured node upsert %s: %v", n.NodeID, err)
+				continue
+			}
+			nodesUpserted++
 		}
-		nodesUpserted++
 	}
 
-	edgesUpserted := 0
-	for _, e := range edges {
-		if _, err := p.GS.UpsertEdge(&e); err != nil {
-			log.Printf("[pipeline] structured edge upsert %s: %v", e.EdgeID, err)
-			continue
+	edgesUpserted, err := p.GS.BulkUpsertEdges(edges)
+	if err != nil {
+		log.Printf("[pipeline] bulk upsert edges: %v (falling back to individual)", err)
+		// Fallback to individual upserts
+		for _, e := range edges {
+			if _, err := p.GS.UpsertEdge(&e); err != nil {
+				log.Printf("[pipeline] structured edge upsert %s: %v", e.EdgeID, err)
+				continue
+			}
+			edgesUpserted++
 		}
-		edgesUpserted++
 	}
 
 	return nodesUpserted, edgesUpserted, nil

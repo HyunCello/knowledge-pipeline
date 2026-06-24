@@ -346,6 +346,12 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 	log.Printf("[slack] IngestFromRaw: %d messages → %d conversations, %d structured nodes, %d edges, %d source docs",
 		totalMessages, totalConversations, len(structNodes), len(structEdges), len(sourceDocs))
 
+	// Apply limit to sourceDocs (controls how many chunks go through LLM extraction)
+	if si.limit > 0 && len(sourceDocs) > si.limit {
+		log.Printf("[slack] IngestFromRaw: limiting source docs from %d to %d (--limit)", len(sourceDocs), si.limit)
+		sourceDocs = sourceDocs[:si.limit]
+	}
+
 	// Dry-run check
 	if si.dryRun {
 		log.Printf("[slack] IngestFromRaw: dry-run mode, skipping DB writes")

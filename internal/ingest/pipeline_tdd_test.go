@@ -50,6 +50,18 @@ func (m *mockGraphStore) BulkInsertEdges(edges []model.Edge) (int, error) {
 	}
 	return len(edges), nil
 }
+func (m *mockGraphStore) BulkUpsertNodes(nodes []model.Node) (int, error) {
+	for i := range nodes {
+		m.nodes = append(m.nodes, &nodes[i])
+	}
+	return len(nodes), nil
+}
+func (m *mockGraphStore) BulkUpsertEdges(edges []model.Edge) (int, error) {
+	for i := range edges {
+		m.edges = append(m.edges, &edges[i])
+	}
+	return len(edges), nil
+}
 func (m *mockGraphStore) Search1Hop(nodeID string, relation string, limit int) ([]model.HopResult, error) {
 	return nil, nil
 }

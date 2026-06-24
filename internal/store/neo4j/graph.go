@@ -830,3 +830,101 @@ func (s *GraphStore) SetWatermark(source, resourceID, watermark string) error {
 	}
 	return nil
 }
+
+// BulkUpsertNodes upserts multiple nodes in batches using UNWIND + MERGE.
+// This is much faster than calling UpsertNode individually (1 query per batch
+// instead of 2 queries per node). group_id is included in MERGE to match
+// the single-node UpsertNode behavior.
+func (s *GraphStore) BulkUpsertNodes(nodes []model.Node) (int, error) {
+	if len(nodes) == 0 {
+		return 0, nil
+	}
+	ctx := context.Background()
+	const batchSize = 1000
+	upserted := 0
+	for i := 0; i < len(nodes); i += batchSize {
+		end := i + batchSize
+		if end > len(nodes) {
+			end = len(nodes)
+		}
+		batch := nodes[i:end]
+		data := make([]map[string]any, 0, len(batch))
+		for _, n := range batch {
+			data = append(data, nodeProps(&n))
+		}
+		_, err := neo4j.ExecuteQuery(ctx, s.driver,
+			`UNWIND $rows AS row
+			 MERGE (e:Entity {id: row.id, group_id: row.group_id})
+			 SET e.type = row.type, e.description = row.description, e.source = row.source,
+			     e.category = row.category, e.confidence = row.confidence, e.rank = row.rank,
+			     e.created_by = row.created_by, e.source_uri = row.source_uri,
+			     e.valid_from = row.valid_from, e.valid_to = row.valid_to,
+			     e.provenance = row.provenance, e.aliases = row.aliases, e.merge_count = row.merge_count`,
+			map[string]any{"rows": data},
+			neo4j.EagerResultTransformer,
+		)
+		if err != nil {
+			return upserted, fmt.Errorf("neo4j bulk upsert nodes batch %d: %w", i, err)
+		}
+		upserted += len(batch)
+	}
+	return upserted, nil
+}
+
+// BulkUpsertEdges upserts multiple edges in batches using UNWIND + MERGE.
+// Skips temporal invalidation for bulk mode (too expensive per-edge).
+func (s *GraphStore) BulkUpsertEdges(edges []model.Edge) (int, error) {
+	if len(edges) == 0 {
+		return 0, nil
+	}
+	ctx := context.Background()
+	const batchSize = 1000
+	upserted := 0
+	for i := 0; i < len(edges); i += batchSize {
+		end := i + batchSize
+		if end > len(edges) {
+			end = len(edges)
+		}
+		batch := edges[i:end]
+		data := make([]map[string]any, 0, len(batch))
+		for _, e := range batch {
+			data = append(data, map[string]any{
+				"source_id":           e.SourceID,
+				"target_id":           e.TargetID,
+				"edge_id":             e.EdgeID,
+				"relation":            e.Relation,
+				"description":         e.Description,
+				"weight":              e.Weight,
+				"source":              e.Source,
+				"category":            e.Category,
+				"confidence":          e.Confidence,
+				"rank":                e.Rank,
+				"created_by":          e.CreatedBy,
+				"source_uri":          e.SourceURI,
+				"valid_from":          e.ValidFrom,
+				"valid_to":            e.ValidTo,
+				"provenance":          e.Provenance,
+				"conflict_resolution": e.ConflictResolution,
+				"competing":           e.Competing,
+			})
+		}
+		_, err := neo4j.ExecuteQuery(ctx, s.driver,
+			`UNWIND $rows AS row
+			 MATCH (s:Entity {id: row.source_id}), (t:Entity {id: row.target_id})
+			 MERGE (s)-[r:RELATES_TO {id: row.edge_id}]->(t)
+			 SET r.relation = row.relation, r.description = row.description, r.weight = row.weight,
+			     r.source = row.source, r.category = row.category, r.confidence = row.confidence,
+			     r.rank = row.rank, r.created_by = row.created_by, r.source_uri = row.source_uri,
+			     r.valid_from = row.valid_from, r.valid_to = row.valid_to,
+			     r.provenance = row.provenance, r.conflict_resolution = row.conflict_resolution,
+			     r.competing = row.competing`,
+			map[string]any{"rows": data},
+			neo4j.EagerResultTransformer,
+		)
+		if err != nil {
+			return upserted, fmt.Errorf("neo4j bulk upsert edges batch %d: %w", i, err)
+		}
+		upserted += len(batch)
+	}
+	return upserted, nil
+}

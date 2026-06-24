@@ -16,9 +16,11 @@ type GraphStore interface {
 	InsertNode(n *model.Node) error
 	InsertEdge(e *model.Edge) error
 
-	// Bulk write — returns inserted count
+	// Bulk write — returns upserted count
 	BulkInsertNodes(nodes []model.Node) (int, error)
 	BulkInsertEdges(edges []model.Edge) (int, error)
+	BulkUpsertNodes(nodes []model.Node) (int, error)
+	BulkUpsertEdges(edges []model.Edge) (int, error)
 
 	// Graph traversal
 	Search1Hop(nodeID string, relation string, limit int) ([]model.HopResult, error)

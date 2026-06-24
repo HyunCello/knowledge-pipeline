@@ -659,3 +659,69 @@ func scanNode(row *sql.Row) (*model.Node, error) {
 	}
 	return &n, nil
 }
+
+// BulkUpsertNodes upserts multiple nodes in a single transaction.
+// Uses INSERT OR REPLACE (DuckDB's upsert syntax) for batch efficiency.
+func (s *GraphStore) BulkUpsertNodes(nodes []model.Node) (int, error) {
+	if len(nodes) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO nodes (id, type, description, source, category,
+		confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	upserted := 0
+	for _, n := range nodes {
+		aliasesJSON, _ := json.Marshal(n.Aliases)
+		_, err := stmt.Exec(n.NodeID, n.EntityType, n.Description, n.Source, n.Category,
+			n.Confidence, n.Rank, n.CreatedBy, n.SourceURI,
+			n.ValidFrom, n.ValidTo, jsonOrNull(n.Provenance), string(aliasesJSON), n.MergeCount)
+		if err == nil {
+			upserted++
+		}
+	}
+	return upserted, tx.Commit()
+}
+
+// BulkUpsertEdges upserts multiple edges in a single transaction.
+func (s *GraphStore) BulkUpsertEdges(edges []model.Edge) (int, error) {
+	if len(edges) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO edges (id, source_id, target_id, relation, description,
+		weight, source, category, confidence, rank, source_uri, created_by, provenance,
+		valid_from, valid_to, conflict_resolution, competing)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	upserted := 0
+	for _, e := range edges {
+		_, err := stmt.Exec(e.EdgeID, e.SourceID, e.TargetID, e.Relation, e.Description,
+			e.Weight, e.Source, e.Category, e.Confidence, e.Rank, e.SourceURI,
+			e.CreatedBy, jsonOrNull(e.Provenance), e.ValidFrom, e.ValidTo,
+			e.ConflictResolution, e.Competing)
+		if err == nil {
+			upserted++
+		}
+	}
+	return upserted, tx.Commit()
+}

@@ -25,11 +25,25 @@ Go 코어 + Python provider 래퍼 구조. 추출은 LLM(LightRAG 단일 패스)
 │                     hyuncello-kg (Go)                            │
 │                                                                  │
 │  ┌─ Ingest Pipeline ──────────────────────────────────────────┐ │
-│  │  Source (Slack/Linear/Notion/RSS/Kakao)                    │ │
+│  │  Source (Slack/Linear/Notion/RSS/Kakao/Hermes 대화)        │ │
 │  │       → SourceChunker.Chunk() → []Chunk                    │ │
 │  │       → ProcessChunks (2 goroutine 병렬):                  │ │
 │  │           ├─ [VDB] embed batch → Neo4j/DuckDB vdb upsert   │ │
 │  │           └─ [KG]  LLM extract → Node/Edge upsert          │ │
+│  └────────────────────────────────────────────────────────────┘ │
+│                                                                  │
+│  ┌─ Hermes 대화 ingest (sync_turn) ───────────────────────────┐ │
+│  │  on_turn_end → sync_turn(user, assistant)                  │ │
+│  │       → alembic CLI → LLM 추출 (엔티티+관계)               │ │
+│  │       → KG upsert (source="hermes")                        │ │
+│  └────────────────────────────────────────────────────────────┘ │
+│                                                                  │
+│  ┌─ MCP 서버 (stdio + HTTP) ──────────────────────────────────┐ │
+│  │  stdio: hyuncello-kg mcp                                   │ │
+│  │  HTTP : hyuncello-kg mcp --transport http --addr :9100     │ │
+│  │       → http://localhost:9100/mcp                          │ │
+│  │       → https://kg-mcp.hyuncello.com/mcp (cloudflared)     │ │
+│  │  도구: search, get_node, hop, stats                        │ │
 │  └────────────────────────────────────────────────────────────┘ │
 │                                                                  │
 │  ┌─ Query Pipeline ───────────────────────────────────────────┐ │
@@ -54,12 +68,13 @@ Go 코어 + Python provider 래퍼 구조. 추출은 LLM(LightRAG 단일 패스)
 ### Ingest (적재)
 
 ```
-Slack/Linear/Notion/RSS/Kakao API
-       ↓ fetch
-   SourceDoc[]
-       ↓ SourceChunker.Chunk()
-   []Chunk
-       ↓ ProcessChunks (2 goroutine 병렬)
+[외부 소스]                          [Hermes 대화]
+Slack/Linear/Notion/RSS/Kakao API    on_turn_end → sync_turn(user, assistant)
+       ↓ fetch (각 *_client.go)              ↓ alembic CLI
+   SourceDoc[]                          LLM 추출 (엔티티+관계)
+       ↓ SourceChunker.Chunk()                ↓
+   []Chunk                              source="hermes" 마킹
+       ↓ ProcessChunks (2 goroutine 병렬)     ↓
    ┌─────────────────┬──────────────────────┐
    │   VDB 경로       │    KG 경로            │
    │                  │                      │
@@ -72,6 +87,8 @@ Slack/Linear/Notion/RSS/Kakao API
    └─────────────────┴──────────────────────┘
 ```
 
+- **외부 소스** (Slack/Linear/Notion/RSS/Kakao): API fetch → 청킹 → 병렬 적재
+- **Hermes 대화** (sync_turn/alembic): 매 턴 종료 시 대화 내용(user+assistant)에서 LLM 추출 → KG upsert. `source="hermes"`로 마킹. `sync_turn`이 내부적으로 `alembic` CLI를 호출.
 - **구조화 메타데이터** (채널, 사용자, 프로젝트 등)는 청킹 없이 `UpsertStructuredNodes`로 직접 삽입
 - **Notion**은 메타데이터만 KG 적재, 본문 추출 안 함
 - **KG 경로**: chunk당 LLM 1회 호출로 엔티티+관계 동시 추출 (LightRAG 스타일)
@@ -144,6 +161,11 @@ hyuncello-kg community report --all --concurrency 4
 
 # MCP 서버 (stdio)
 hyuncello-kg mcp
+
+# MCP 서버 (HTTP transport, Streamable HTTP)
+hyuncello-kg mcp --transport http --addr :9100
+#   엔드포인트: http://localhost:9100/mcp
+#   외부 (cloudflared 터널): https://kg-mcp.hyuncello.com/mcp
 
 # 통계
 hyuncello-kg stats --json
@@ -347,6 +369,11 @@ hyuncello_kg/
 ### Neo4j 설정
 
 - **Docker**: `neo4j-kg` 컨테이너, 포트 7474(HTTP)/7687(Bolt)
+- **데이터 저장**: 로컬 폴더 bind mount `~/.hermes/plugins/hyuncello_kg/workspace/neo4j-data` → 컨테이너 `/data` (이전 Docker named volume `neo4j-kg-data`에서 전환)
+  - 백업: Time Machine 자동 백업
+  - 검사: `ls`/`du`로 로컬 폴더 바로 확인 가능
+  - 영속성: `docker volume prune`에 데이터가 날아가지 않음
+  - 이식성: 폴더 복사로 이동 가능
 - **heap**: 1GB, **pagecache**: 1GB
 - **config.yaml**:
   ```yaml
@@ -467,11 +494,15 @@ go test ./...
 ./bin/hyuncello-kg mcp
 ```
 
-### Neo4j 실행 (Docker)
+### Neo4j 실행 (Docker, bind mount)
 
 ```bash
+# 로컬 폴더 bind mount (Time Machine 자동 백업, docker volume prune에 안 날아감)
+mkdir -p ~/.hermes/plugins/hyuncello_kg/workspace/neo4j-data
+
 docker run -d --name neo4j-kg \
   -p 7474:7474 -p 7687:7687 \
+  -v ~/.hermes/plugins/hyuncello_kg/workspace/neo4j-data:/data \
   -e NEO4J_AUTH=neo4j/<password> \
   -e NEO4J_server_memory_heap_initial__size=1G \
   -e NEO4J_server_memory_heap_max__size=1G \
@@ -479,24 +510,34 @@ docker run -d --name neo4j-kg \
   neo4j:5
 ```
 
+> 이전 Docker named volume(`neo4j-kg-data`)에서 로컬 폴더 bind mount로 전환. 백업/검사/영속성/이식성 개선.
+
 ---
 
 ## 현재 DB 규모
 
 | 지표 | 수치 |
 |------|------|
-| 노드 | 72,999 |
-| 엣지 | 304,951 |
-| VDB 청크 | 22,786 |
+| 노드 | 73,000 |
+| 엣지 | 305,000 |
+| VDB 청크 | 23,000 |
+| 디스크 사용량 | 1.6GB |
 | Slack 노드 | ~11,315 |
 | Linear 노드 | ~160 |
 | Notion 노드 | ~73 |
+| Hermes 노드 (sync_turn/alembic) | 574 |
+| Hermes 엣지 (sync_turn/alembic) | 691 |
 
 ---
 
 ## 개선 로드맵
 
 P0~P7(관계 추출, multi-hop, community detection, reranker, 토큰 예산, gleaning, YAML 템플릿, MCP) 전부 완료.
+
+추가 완료:
+- ✅ Hermes 대화 sync_turn ingest (alembic) — 매 턴 종료 시 대화 내용에서 엔티티+관계 추출 → KG upsert (`source="hermes"`)
+- ✅ MCP HTTP transport (Streamable HTTP) + launchd 서비스 (`com.hyuncello.kg-mcp`, `127.0.0.1:9100`) + cloudflared 터널 (`kg-mcp.hyuncello.com`)
+- ✅ Neo4j bind mount 전환 (Docker named volume → 로컬 폴더 `workspace/neo4j-data`)
 
 **새 TODO**:
 - Neo4j native fulltext 검증 (한국어 CJK analyzer 적용 검토)

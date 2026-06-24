@@ -9,6 +9,22 @@ IngestPipeline이 Chunk를 받아 2개 goroutine으로 동시 처리:
 
 소스별 분기 없이 단일 파이프라인. "데이터가 쪼개지는 게 싫다" 철학.
 
+## Ingest 소스
+
+지식 그래프는 6개 소스에서 적재된다:
+
+| 소스 | 경로 | source 필드 | 특징 |
+|------|------|------------|------|
+| Slack | `ingest --source slack` | `slack` | 메타데이터 직삽입 (채널/사용자) |
+| Linear | `ingest --source linear` | `linear` | 이슈/코멘트/관계 |
+| Notion | `ingest --source notion` | `notion` | 메타데이터만 (본문 추출 안 함) |
+| RSS | `ingest --source rss` | `rss` | 피드 적재 |
+| Kakao | `ingest --source kakao` | `kakao` | Kakao 적재 |
+| Hermes 대화 | `sync_turn` / `alembic` CLI | `hermes` | 매 턴 종료 시 대화 내용에서 LLM 추출 → KG upsert |
+
+- **외부 소스** (Slack/Linear/Notion/RSS/Kakao): API fetch → 청킹 → IngestPipeline 병렬 적재
+- **Hermes 대화** (sync_turn/alembic): 매 턴 종료 시 `provider.py`의 `sync_turn()`이 `alembic` CLI를 호출 → LLM 추출 → KG upsert. `source="hermes"`로 마킹 (현재 노드 574개, 엣지 691개).
+
 ## LLM 추출: LightRAG 단일 패스
 
 이전 3-Tier NER(GLiNER→Kiwi→MeCab) 파이프라인은 제거되었다. 현재는 LLM 기반 단일 패스 추출을 사용한다.
@@ -82,6 +98,22 @@ openStores(cfg)
 
 - **Neo4j**: ACID 트랜잭션, 멀티 에이전트 동시 쓰기 지원, Lucene fulltext, HNSW vector
 - **DuckDB**: 단일 파일, 단일 쓰기 잠금, persistent, SQL 쿼리 가능, Go BM25 fallback
+
+## Neo4j 데이터 저장: bind mount
+
+이전 Docker named volume(`neo4j-kg-data`)에서 로컬 폴더 bind mount로 전환.
+
+```
+~/.hermes/plugins/hyuncello_kg/workspace/neo4j-data  (호스트)
+       ↓ bind mount
+/data  (컨테이너 내부)
+```
+
+- **백업**: Time Machine이 로컬 폴더를 자동 백업 (Docker volume은 백업에서 제외되는 경우 많음)
+- **검사**: `ls`/`du`로 로컬 폴더를 바로 확인 가능 (Docker volume은 `docker volume inspect` 필요)
+- **영속성**: `docker volume prune`에 데이터가 날아가지 않음
+- **이식성**: 폴더 복사로 다른 머신으로 이동 가능
+- **현재 규모**: 1.6GB (73K nodes, 305K edges, 23K VDB chunks)
 
 ## DuckDB: INSERT OR REPLACE
 

@@ -2,6 +2,8 @@
 
 ## Ingest (적재)
 
+### 외부 소스 (Slack/Linear/Notion/RSS/Kakao)
+
 ```
 Slack/Linear/Notion/RSS/Kakao API
        ↓ fetch (각 *_client.go)
@@ -20,6 +22,23 @@ Slack/Linear/Notion/RSS/Kakao API
    │                  │ Node/Edge upsert     │
    └─────────────────┴──────────────────────┘
 ```
+
+### Hermes 대화 (sync_turn/alembic)
+
+```
+on_turn_end → sync_turn(user, assistant)
+       ↓ provider.py → Go alembic subprocess
+       ↓ LLMExtractor.ExtractEntitiesAndRelations()
+       ↓ chunk당 LLM 1회 호출 (LightRAG 단일 패스)
+       ↓ 엔티티+관계 동시 추출 (JSON)
+       ↓ Node/Edge upsert (source="hermes")
+```
+
+- 매 턴 종료 시 Hermes 대화 내용(user+assistant)에서 LLM으로 엔티티+관계 추출 → KG upsert
+- `sync_turn`이 내부적으로 `alembic` CLI 명령어를 호출 (provider.py → Go subprocess)
+- 추출된 엔티티/관계는 `source="hermes"`로 마킹 (현재 DB에 노드 574개, 엣지 691개)
+- 비동기 처리 (`auto_sync` 설정), 타임아웃 30초
+- `alembic` CLI 단독 실행도 가능: `hyuncello-kg alembic "텍스트"` → LLM 추출 → KG upsert
 
 ### VDB 경로
 1. Chunk를 배치(기본 16개) 단위로 OpenAI 호환 `/v1/embeddings` API 호출
@@ -112,8 +131,27 @@ Hermes Agent 세션
   └─ on_turn_end → sync_turn(user, assistant)
                     ↓ Go alembic subprocess
                     ↓ LLM 추출 (엔티티+관계) → KG upsert (비동기 스레드)
+                    ↓ source="hermes" 마킹
 ```
 
-- `sync_turn`: 매 턴 종료 시 대화 내용에서 엔티티/관계 추출 → KG upsert. Go `alembic` 명령어 호출 (내부적으로 LLMExtractor 사용).
+- `sync_turn`: 매 턴 종료 시 대화 내용(user+assistant)에서 엔티티/관계 추출 → KG upsert. Go `alembic` 명령어 호출 (내부적으로 LLMExtractor 사용). 추출 결과는 `source="hermes"`로 마킹 (현재 노드 574개, 엣지 691개).
 - `prefetch`: 대화 시작 시 KG 검색 결과 비동기 prefetch (2주간 버그로 미작동하다가 수정됨).
 - `kg_search`/`kg_insert`/`kg_factcheck`: Go 바이너리 subprocess 호출, 타임아웃 30초.
+
+## MCP 서버 연동
+
+```
+[로컬 에이전트]                        [외부 에이전트]
+  ↓ stdio                                ↓ HTTPS
+hyuncello-kg mcp                       kg-mcp.hyuncello.com
+  ↓ stdin/stdout                          ↓ cloudflared 터널
+MCP 서버 (Go)                          localhost:9100/mcp
+  ↓                                       ↓
+  도구: search, get_node, hop, stats (4개, stdio/HTTP 공통)
+```
+
+- **stdio transport**: `hyuncello-kg mcp` — 로컬 에이전트 직접 연결
+- **HTTP transport**: `hyuncello-kg mcp --transport http --addr :9100` — MCP 2025-03-26 Streamable HTTP
+- **launchd 서비스**: `com.hyuncello.kg-mcp` plist, `127.0.0.1:9100` 바인딩, `KeepAlive=true`, `RunAtLoad=true`
+- **cloudflared 터널**: `kg-mcp.hyuncello.com` → `localhost:9100` 라우팅 (외부 에이전트 접속)
+- **인증**: 현재 없음 (CF Access 또는 API key 추가 가능)

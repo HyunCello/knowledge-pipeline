@@ -16,6 +16,7 @@
 - ✅ Notion ingest (메타데이터만)
 - ✅ RSS ingest (피드 적재)
 - ✅ Kakao ingest
+- ✅ Hermes 대화 sync_turn ingest (alembic) — 매 턴 종료 시 대화 내용에서 엔티티+관계 추출 → KG upsert (`source="hermes"`, 노드 574/엣지 691)
 
 ### P0~P7 (2026-06-20 개편 → 완료)
 
@@ -83,6 +84,9 @@
 - [x] stdio transport
 - [x] `hyuncello-kg mcp` 서브명령어
 - [x] initialize + tools/list 핸드셰이크 검증 완료
+- [x] HTTP transport (Streamable HTTP, MCP 2025-03-26) — `--transport http --addr :9100`
+- [x] launchd 서비스 (`com.hyuncello.kg-mcp`, `127.0.0.1:9100`, `KeepAlive=true`, `RunAtLoad=true`)
+- [x] cloudflared 터널 (`kg-mcp.hyuncello.com` → `localhost:9100`)
 
 ### Neo4j 마이그레이션 + LLM 추출 전환 (2026-06-24)
 
@@ -97,6 +101,7 @@
 - ✅ `alembic` 명령어 NER → LLMExtractor 재작성
 - ✅ RSS ingest 추가 (`rss_ingest.go`, `rss_client.go`, `rss_mapper.go`)
 - ✅ Neo4j ACID 트랜잭션으로 멀티 에이전트 동시 쓰기 지원
+- ✅ Neo4j bind mount 전환 — Docker named volume `neo4j-kg-data` → 로컬 폴더 `workspace/neo4j-data` (백업/검사/영속성/이식성 개선, 1.6GB)
 
 ## TODO (2026-06-24 신규)
 

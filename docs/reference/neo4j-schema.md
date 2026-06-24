@@ -1,6 +1,6 @@
 # Neo4j 스키마
 
-`internal/store/neo4j_graph.go`의 `ensureSchema()` 기준. Neo4j 5 (Docker, `neo4j-kg` 컨테이너, 포트 7474/7687).
+`internal/store/neo4j_graph.go`의 `ensureSchema()` 기준. Neo4j 5 (Docker, `neo4j-kg` 컨테이너, 포트 7474/7687, 로컬 폴더 bind mount).
 
 ## 제약조건 (Constraints)
 
@@ -63,7 +63,7 @@ DuckDB `nodes` 테이블과 동일 스키마.
 | id | STRING | PK (UUID 또는 엔티티명) |
 | type | STRING | person / organization / technology / concept / ... |
 | description | STRING | 엔티티 이름/표현 |
-| source | STRING | 출처 (slack / linear / notion / hermes / llm) |
+| source | STRING | 출처 (slack / linear / notion / hermes / llm). `hermes` = sync_turn/alembic으로 추출된 Hermes 대화 엔티티 |
 | category | STRING | 분류 |
 | confidence | FLOAT | 신뢰도 |
 | rank | STRING | 랭크 |
@@ -184,6 +184,10 @@ SET c.content = row.content, c.embedding = row.embedding, ...
 ## Neo4j 설정
 
 - **Docker**: `neo4j-kg` 컨테이너, 포트 7474(HTTP)/7687(Bolt)
+- **데이터 저장**: 로컬 폴더 bind mount `~/.hermes/plugins/hyuncello_kg/workspace/neo4j-data` → 컨테이너 `/data`
+  - 이전: Docker named volume `neo4j-kg-data` → `/var/lib/docker/volumes/neo4j-kg-data/_data`
+  - 전환 이유: 백업(Time Machine 자동), 검사(`ls`/`du` 바로 가능), 영속성(`docker volume prune`에 안 날아감), 이식성(폴더 복사)
+  - 현재 규모: 1.6GB
 - **heap**: 1GB (`NEO4J_server_memory_heap_max__size=1G`)
 - **pagecache**: 1GB (`NEO4J_server_memory_pagecache_size=1G`)
 - **config.yaml**:
@@ -195,11 +199,29 @@ SET c.content = row.content, c.embedding = row.embedding, ...
   ```
 - **동시 쓰기**: Neo4j ACID 트랜잭션으로 멀티 에이전트 동시 쓰기 지원 (DuckDB는 단일 쓰기 잠금이었음)
 
+### Docker 실행 (bind mount)
+
+```bash
+mkdir -p ~/.hermes/plugins/hyuncello_kg/workspace/neo4j-data
+
+docker run -d --name neo4j-kg \
+  -p 7474:7474 -p 7687:7687 \
+  -v ~/.hermes/plugins/hyuncello_kg/workspace/neo4j-data:/data \
+  -e NEO4J_AUTH=neo4j/<password> \
+  -e NEO4J_server_memory_heap_initial__size=1G \
+  -e NEO4J_server_memory_heap_max__size=1G \
+  -e NEO4J_server_memory_pagecache_size=1G \
+  neo4j:5
+```
+
 ## 데이터 규모 (마이그레이션 후)
 
 | 지표 | 수치 |
 |------|------|
-| `:Entity` 노드 | 72,999 |
-| `:RELATES_TO` 관계 | 304,951 |
-| `:Chunk` 노드 | 22,786 |
+| `:Entity` 노드 | 73,000 |
+| `:RELATES_TO` 관계 | 305,000 |
+| `:Chunk` 노드 | 23,000 |
+| 디스크 사용량 | 1.6GB |
+| Hermes source 노드 (sync_turn/alembic) | 574 |
+| Hermes source 엣지 (sync_turn/alembic) | 691 |
 | 임베딩 차원 | 1024 (KURE-v1) |

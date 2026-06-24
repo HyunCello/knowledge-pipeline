@@ -11,11 +11,15 @@ Go 코어 + Python provider 래퍼의 2계층 구조. 추출은 LLM(LightRAG 단
 ├─────────────────────────────────┤
 │  hyuncello-kg (Go)              │
 │  ├─ ingest (Chunk→KG+VDB 병렬) │
+│  ├─ sync_turn (대화→LLM→KG)    │
 │  ├─ query (4-way RRF)          │
 │  ├─ extract (LLM 단일 패스)     │
+│  ├─ mcp (stdio + HTTP)         │
 │  └─ store (Neo4j / DuckDB)     │
 ├─────────────────────────────────┤
 │  Neo4j 5 (Docker, primary)      │
+│  ├─ bind mount (workspace/      │
+│  │   neo4j-data → /data)        │
 │  ├─ Entity / RELATES_TO         │
 │  ├─ Chunk (HNSW vector)         │
 │  ├─ Community / CommunityReport │
@@ -23,6 +27,10 @@ Go 코어 + Python provider 래퍼의 2계층 구조. 추출은 LLM(LightRAG 단
 ├─────────────────────────────────┤
 │  DuckDB (fallback, 단일 파일)   │
 │  └─ nodes / edges / vdb         │
+├─────────────────────────────────┤
+│  외부 에이전트                  │
+│  └─ kg-mcp.hyuncello.com        │
+│     (cloudflared → :9100/mcp)   │
 └─────────────────────────────────┘
 ```
 
@@ -56,11 +64,13 @@ Go 코어 + Python provider 래퍼의 2계층 구조. 추출은 LLM(LightRAG 단
 | `alembic [text]` | LLM 추출 → KG upsert (엔티티+관계, LightRAG 단일 패스) |
 | `migrate` | DuckDB → Neo4j 마이그레이션 (`--batch-size`, `--dry-run`) |
 | `community` | 커뮤니티 감지/조회/리포트 (`detect`/`list`/`show`/`report`) |
-| `mcp` | MCP 서버 (stdio, mark3labs/mcp-go v0.55.0) |
+| `mcp` | MCP 서버 (stdio + HTTP, mark3labs/mcp-go v0.55.0). `--transport stdio\|http`, `--addr :9100` |
 | `stats` | KG 통계 (노드/엣지/VDB + 소스별 분포) |
 | `version` | 버전 정보 |
 
 ## Ingest 파이프라인
+
+### 외부 소스 (Slack/Linear/Notion/RSS/Kakao)
 
 ```
 Source → API Fetch → SourceDoc[]
@@ -73,6 +83,20 @@ Source → API Fetch → SourceDoc[]
 - 구조화 메타데이터 (채널, 사용자, 프로젝트)는 `UpsertStructuredNodes`로 청킹 없이 직접 삽입
 - Notion은 메타데이터만 KG, 본문 추출 안 함
 - KG 경로: chunk당 LLM 1회 호출로 엔티티+관계 동시 추출 (LightRAG 스타일)
+
+### Hermes 대화 (sync_turn/alembic)
+
+```
+on_turn_end → sync_turn(user, assistant)
+       → alembic CLI 호출
+       → LLMExtractor (엔티티+관계 동시 추출)
+       → Node/Edge upsert (source="hermes")
+```
+
+- 매 턴 종료 시 Hermes 대화 내용(user+assistant)에서 LLM으로 엔티티+관계 추출 → KG upsert
+- `sync_turn`이 내부적으로 `alembic` CLI 명령어를 호출 (provider.py → Go subprocess)
+- 추출된 엔티티/관계는 `source="hermes"`로 마킹 (현재 DB에 노드 574개, 엣지 691개)
+- 비동기 처리 (`auto_sync` 설정), 타임아웃 30초
 
 ## Query 파이프라인
 
@@ -161,6 +185,29 @@ type SearchStore interface {
 
 > DuckDB는 fulltext 인덱스가 없으므로 keyword/graph search 시 Go BM25 fallback을 사용한다.
 
+## MCP 서버
+
+`cmd/hyuncello-kg/mcp.go` — mark3labs/mcp-go v0.55.0 기반 MCP 서버. stdio와 HTTP transport를 모두 지원.
+
+### Transport
+
+| Transport | 명령어 | 엔드포인트 | 용도 |
+|-----------|--------|-----------|------|
+| stdio | `hyuncello-kg mcp` | stdin/stdout | 로컬 에이전트 직접 연결 |
+| HTTP (Streamable HTTP) | `hyuncello-kg mcp --transport http --addr :9100` | `http://localhost:9100/mcp` | 원격/외부 에이전트 연결 |
+
+- **프로토콜**: MCP 2025-03-26 Streamable HTTP
+- **도구** (stdio/HTTP 공통, 4개): `search`, `get_node`, `hop`, `stats`
+- **인증**: 현재 없음 (CF Access 또는 API key 추가 가능)
+
+### 외부 노출 (launchd + cloudflared)
+
+- **launchd 서비스**: `com.hyuncello.kg-mcp` plist
+  - `127.0.0.1:9100` 바인딩 (로컬 전용)
+  - `KeepAlive=true`, `RunAtLoad=true`
+- **cloudflared 터널**: `kg-mcp.hyuncello.com` → `localhost:9100` 라우팅
+  - 외부 에이전트가 `https://kg-mcp.hyuncello.com/mcp`로 접속 가능
+
 ## Hermes Provider
 
 `hermes/provider.py` — Go 바이너리를 subprocess로 래핑:
@@ -202,6 +249,12 @@ Python 3.10+ 호환 (`Optional[X]` 사용, `X | None` 불가).
 - ✅ SearchStore 인터페이스 추상화 (DuckDB/Neo4j 양쪽 구현)
 - ✅ LLM 추출 전환 (3-Tier NER 제거 → GLM-5.2-Instant LightRAG 단일 패스)
 - ✅ RSS ingest 추가 (`rss_ingest.go`, `rss_client.go`, `rss_mapper.go`)
+
+### 추가 완료 (2026-06-24)
+
+- ✅ Hermes 대화 sync_turn ingest (alembic) — 매 턴 종료 시 대화 내용에서 엔티티+관계 추출 → KG upsert (`source="hermes"`, 노드 574/엣지 691)
+- ✅ MCP HTTP transport (Streamable HTTP) — `--transport http --addr :9100`, launchd 서비스 (`com.hyuncello.kg-mcp`), cloudflared 터널 (`kg-mcp.hyuncello.com`)
+- ✅ Neo4j bind mount 전환 — Docker named volume `neo4j-kg-data` → 로컬 폴더 `workspace/neo4j-data` (백업/검사/영속성/이식성 개선)
 
 ### 새 TODO
 

@@ -8,8 +8,6 @@
  *   - chat.message: 사용자 메시지 수신 시 get_context 호출 → system prompt에 주입
  *   - event (message.updated, role=assistant, completed): 어시스턴트 응답 완료 시 sync_turn 호출
  *   - experimental.chat.system.transform: system prompt에 KG 컨텍스트 추가
- *
- * 설치: integrations/opencode/README.md 참조
  */
 
 import type { Plugin, Hooks, PluginInput } from "@opencode-ai/plugin"
@@ -87,6 +85,8 @@ async function prefetch(query: string): Promise<string | null> {
 
 async function syncTurn(userText: string, assistantText: string): Promise<void> {
   try {
+    // 사용자 메시지와 어시스턴트 응답을 합쳐서 create_node로 저장
+    // (향후 alembic 도구가 MCP에 추가되면 그걸로 대체)
     const combined = `User: ${userText}\n\nAssistant: ${assistantText}`
     await mcpCall("tools/call", {
       name: "create_node",
@@ -127,6 +127,7 @@ export const HyuncelloKGPlugin: Plugin = async (input: PluginInput) => {
 
     lastUserText = userText
 
+    // get_context 호출하여 관련 지식 검색
     const context = await prefetch(userText)
     if (context) {
       pendingContext = context
@@ -151,11 +152,13 @@ export const HyuncelloKGPlugin: Plugin = async (input: PluginInput) => {
       (event as any).properties?.info?.role === "assistant" &&
       (event as any).properties?.info?.time?.completed
     ) {
+      // assistant 메시지의 parts를 SDK client로 조회
       const sessionID = (event as any).properties?.info?.sessionID
       const messageID = (event as any).properties?.info?.id
       if (!sessionID || !messageID) return
 
       try {
+        // SDK의 session.messages()로 세션 전체 메시지 조회 후 해당 messageID의 parts 찾기
         const msgsResult = await input.client.session.messages({
           path: { id: sessionID },
         })
@@ -173,6 +176,7 @@ export const HyuncelloKGPlugin: Plugin = async (input: PluginInput) => {
           }
         }
       } catch (e) {
+        // message 조회 실패는 non-fatal
         console.error("[hyuncello-kg] message fetch failed:", e)
       }
     }

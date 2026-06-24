@@ -30,7 +30,8 @@ if [[ -z "$SESSION_ID" ]]; then
 fi
 
 METHOD="${1:-}"
-PARAMS="${2:-{}}"
+DEFAULT_PARAMS="{}"
+PARAMS="${2:-$DEFAULT_PARAMS}"
 
 if [[ -z "$METHOD" ]]; then
   echo "Usage: mcp-client.sh <method> <json_params>" >&2

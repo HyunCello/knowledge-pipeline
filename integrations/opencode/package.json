@@ -1,0 +1,16 @@
+{
+  "name": "hyuncello-kg-opencode",
+  "version": "1.0.0",
+  "description": "hyuncello-kg lifecycle hooks for OpenCode (prefetch + sync_turn)",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch"
+  },
+  "dependencies": {
+    "@opencode-ai/plugin": "latest"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0"
+  }
+}

@@ -318,6 +318,19 @@ hyuncello_kg/
 │   ├── __init__.py           #   플러그인 진입점
 │   └── provider.py           #   Go 바이너리 subprocess 래핑
 │
+├── integrations/             # 외부 에이전트 라이프사이클 훅 (Layer 3)
+│   ├── shared/               #   공통 스크립트 (Claude Code/Codex)
+│   │   ├── mcp-client.sh     #     MCP HTTP 클라이언트 (curl)
+│   │   ├── prefetch.sh       #     UserPromptSubmit → get_context
+│   │   └── sync-turn.sh      #     Stop → create_node
+│   ├── opencode/             #   OpenCode TypeScript 플러그인
+│   │   └── src/index.ts      #     chat.message + event + system.transform
+│   ├── claude-code/          #   Claude Code command hooks
+│   │   └── settings.example.json
+│   ├── codex/                #   Codex CLI command hooks (OMX 병합)
+│   │   └── hooks.example.json
+│   └── README.md             #   전체 통합 가이드
+│
 ├── ner/                      # (legacy) NER 서버 (Python 3.11+) — 더 이상 사용 안 함
 │   ├── src/hyuncello_ner/
 │   │   ├── gliner/           #   GLiNER 서버
@@ -555,6 +568,7 @@ P0~P7(관계 추출, multi-hop, community detection, reranker, 토큰 예산, gl
 - ✅ group_id 네임스페이스 (T28) — 에이전트별 그래프 분리. `Node.GroupID`, 모든 Cypher에 `AND e.group_id = $group_id` 필터, MCP 도구 8개 전부 `group_id` 파라미터 추가. Graphiti group_id 패턴 차용
 - ✅ Temporal 기능 (T29) — valid_at/invalid_at 추적. `UpsertEdge`에서 기존 엣지 `valid_to` 무효화 후 새 엣지 MERGE, 검색에 temporal 필터, MCP `search`/`hop`에 `include_historical` 파라미터. Graphiti bi-temporal 패턴 차용
 - ✅ Context Templates (T30) — `get_context` 도구에 `format` 파라미터 추가 (default/compact/json/detailed). Zep Context Templates 패턴 차용
+- ✅ 외부 에이전트 라이프사이클 훅 (Layer 3) — `integrations/` 디렉토리. OpenCode (TypeScript 플러그인), Claude Code (command hooks), Codex (command hooks, OMX 병합). Hermes prefetch/sync_turn 패턴을 각 에이전트의 공식 확장 메커니즘에 삽입. `group_id`로 에이전트별 그래프 분리
 
 **새 TODO**:
 - Neo4j native fulltext 검증 (한국어 CJK analyzer 적용 검토)

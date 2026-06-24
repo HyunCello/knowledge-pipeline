@@ -26,27 +26,93 @@ Layer 3: 라이프사이클 훅 (behavior) — "자동으로 읽고 쓰게 만�
 
 ## Layer 3: 라이프사이클 훅
 
-Hermes의 `provider.py`가 하는 prefetch + sync_turn을 다른 에이전트의 라이프사이클 훅에 끼워넣기.
+Hermes의 `provider.py`가 하는 prefetch + sync_turn을 다른 에이전트의 **공식 확장 메커니즘**에 끼워넣기.
 
-### OpenCode 플러그인
+**원칙**: 가로채기(프록시)가 아니라 라이프사이클 훅. 각 에이전트가 제공하는 확장 포인트에 정석적으로 삽입.
 
-| Hermes (provider.py) | OpenCode (plugin) | 동작 |
-|---------------------|-------------------|------|
-| `on_turn_start` → `prefetch(query)` | `chat.message` 훅 → `get_context` MCP | 읽기 |
-| `system_prompt_block()` | `experimental.chat.system.transform` | 주입 |
-| `on_turn_end` → `sync_turn(user, assistant)` | `event` (message.updated) → `create_node` MCP | 쓰기 |
+### 구현체
 
-플러그인 위치: `~/.config/opencode/plugins/hyuncello-kg/`
+`integrations/` 디렉토리에 에이전트별 통합 패키지가 있다.
 
-### 다른 에이전트 확장
+| 에이전트 | 확장 방식 | prefetch 훅 | sync_turn 훅 | group_id | 상태 |
+|----------|-----------|-------------|-------------|----------|------|
+| **Hermes** | Python provider.py (내장) | `on_turn_start` | `on_turn_end` | `default` | ✅ 운영 중 |
+| **OpenCode** | TypeScript 플러그인 (in-process) | `chat.message` | `event` (completed) | `opencode` | ✅ 구현 완료 |
+| **Claude Code** | Command hooks (bash, stdin→stdout JSON) | `UserPromptSubmit` | `Stop` | `claude-code` | ✅ 구현 완료 |
+| **Codex** | Command hooks (bash, OMX 병합) | `UserPromptSubmit` | `Stop` | `codex` | ✅ 구현 완료 |
 
-같은 패턴으로 다른 에이전트에도 적용 가능:
+### 구조
 
-| 에이전트 | 훅 구조 | 상태 |
-|----------|---------|------|
-| Hermes | `provider.py` (on_turn_start/end) | ✅ 운영 중 |
-| OpenCode | plugin (`chat.message`, `event`, `system.transform`) | ✅ 구현 완료 |
-| Claude Desktop | MCP config + system prompt | ⏳ Layer 1-2만 |
-| Cursor | MCP config + system prompt | ⏳ Layer 1-2만 |
-| LangChain | Memory 클래스 어댑터 | 미구현 |
-| 커스텀 에이전트 | Python SDK (`kg.prefetch()`, `kg.sync_turn()`) | 미구현 |
+```
+integrations/
+├── shared/              # 공통 스크립트 (Claude Code / Codex 공유)
+│   ├── mcp-client.sh    # MCP HTTP 클라이언트 (curl 기반)
+│   ├── prefetch.sh      # UserPromptSubmit hook → get_context 호출
+│   └── sync-turn.sh     # Stop hook → create_node 호출
+├── opencode/            # OpenCode (TypeScript 플러그인)
+│   ├── src/index.ts
+│   ├── package.json
+│   ├── tsconfig.json
+│   └── README.md
+├── claude-code/         # Claude Code (command hooks)
+│   ├── settings.example.json
+│   └── README.md
+├── codex/               # Codex CLI (command hooks, OMX 병합)
+│   ├── hooks.example.json
+│   └── README.md
+└── README.md
+```
+
+### 훅 매핑
+
+각 에이전트의 확장 포인트와 Hermes의 대응:
+
+| Hermes (provider.py) | OpenCode (plugin) | Claude Code / Codex (hooks) | 동작 |
+|----------------------|-------------------|------------------------------|------|
+| `on_turn_start` → `prefetch(query)` | `chat.message` → `get_context` MCP | `UserPromptSubmit` → `get_context` MCP | 읽기: 대화 시작 시 KG 검색 |
+| `system_prompt_block()` | `experimental.chat.system.transform` | `additionalContext` (stdout JSON) | 주입: 검색 결과를 system prompt에 추가 |
+| `on_turn_end` → `sync_turn(user, assistant)` | `event` (completed) → `create_node` MCP | `Stop` → `create_node` MCP | 쓰기: 응답 완료 시 대화를 KG에 저장 |
+
+### 설치
+
+각 에이전트별 설치 가이드:
+
+- **OpenCode**: [integrations/opencode/README.md](../integrations/opencode/README.md)
+- **Claude Code**: [integrations/claude-code/README.md](../integrations/claude-code/README.md)
+- **Codex**: [integrations/codex/README.md](../integrations/codex/README.md)
+- **전체 가이드**: [integrations/README.md](../integrations/README.md)
+
+### 환경 변수
+
+| 변수 | 기본값 | 설명 |
+|------|--------|------|
+| `HYKG_MCP_URL` | `http://127.0.0.1:9100/mcp` | MCP 서버 URL |
+| `HYKG_GROUP_ID` | 에이전트별 상이 | KG 네임스페이스 (에이전트별 그래프 분리) |
+| `HYKG_TOP_K` | `5` | prefetch 검색 결과 수 |
+
+### 데이터 흐름
+
+```
+                    ┌─────────────────────────────────────────────────┐
+                    │              hyuncello-kg MCP                    │
+                    │         (kg-mcp.hyuncello.com:9100)              │
+                    │                                                  │
+                    │  search · get_context · create_node · ...        │
+                    └──────────────┬───────────────────────────────────┘
+                                   │
+                    ┌──────────────┼──────────────────────────┐
+                    │              │                          │
+            ┌───────▼──────┐  ┌───▼────────┐  ┌─────────────▼──────┐
+            │   Hermes     │  │  OpenCode   │  │ Claude Code/Codex  │
+            │ provider.py  │  │  plugin.ts  │  │  prefetch.sh       │
+            │ (in-process) │  │ (in-process)│  │  sync-turn.sh      │
+            └──────────────┘  └────────────┘  └────────────────────┘
+```
+
+### 새 에이전트 추가
+
+1. `integrations/<agent-name>/` 디렉토리 생성
+2. 해당 에이전트의 확장 메커니즘 조사 (hooks, plugins, middleware)
+3. `shared/mcp-client.sh` 또는 직접 MCP HTTP 호출로 prefetch/sync_turn 구현
+4. `README.md` + 설정 예제 파일 작성
+5. 이 문서의 표에 추가

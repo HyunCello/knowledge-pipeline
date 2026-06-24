@@ -1,0 +1,71 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"/usr/local/lib/node_modules/oh-my-codex/dist/scripts/codex-native-hook.js\"",
+            "statusMessage": "Loading OMX session context"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"/usr/local/lib/node_modules/oh-my-codex/dist/scripts/codex-native-hook.js\"",
+            "statusMessage": "Running OMX Bash preflight"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"/usr/local/lib/node_modules/oh-my-codex/dist/scripts/codex-native-hook.js\"",
+            "statusMessage": "Running OMX tool review"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"/usr/local/lib/node_modules/oh-my-codex/dist/scripts/codex-native-hook.js\"",
+            "statusMessage": "Applying OMX prompt routing"
+          },
+          {
+            "type": "command",
+            "command": "bash ~/.hermes/plugins/hyuncello_kg/integrations/shared/prefetch.sh",
+            "statusMessage": "hyuncello-kg: prefetching from KG"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"/usr/local/lib/node_modules/oh-my-codex/dist/scripts/codex-native-hook.js\"",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash ~/.hermes/plugins/hyuncello_kg/integrations/shared/sync-turn.sh",
+            "statusMessage": "hyuncello-kg: syncing to KG"
+          }
+        ]
+      }
+    ]
+  }
+}

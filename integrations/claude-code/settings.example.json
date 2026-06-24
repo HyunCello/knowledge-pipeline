@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.hermes/plugins/hyuncello_kg/integrations/shared/prefetch.sh",
+            "statusMessage": "hyuncello-kg: prefetching from KG"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.hermes/plugins/hyuncello_kg/integrations/shared/sync-turn.sh",
+            "statusMessage": "hyuncello-kg: syncing to KG"
+          }
+        ]
+      }
+    ]
+  }
+}

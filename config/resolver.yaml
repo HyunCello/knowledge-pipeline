@@ -40,27 +40,24 @@ resolver:
   # nameIndex에 2개 이상의 URI가 매핑된 이름을 특정 URI로 강제 해결.
   # 지정하지 않으면 ambiguous → 새 노드 생성 (안전 기본값).
   # 주의: 잘못된 지정은 서로 다른 사람을 머지함. 확실할 때만 설정.
-  # 채널별 분기가 필요하면 context_rules 사용.
+  # 채널별 분기는 channel activity index가 자동으로 처리.
   disambiguation:
     # "영훈"은 천영훈(U0827J85M0A)과 이영훈(U0AD537AMKJ) 둘 다 매칭.
-    # 전역 기본값으로 천영훈 설정. 에디팀 채널은 context_rules로 오버라이드.
+    # 전역 기본값: 천영훈 (SW3 팀장, 더 자주 언급됨).
+    # 에디팀 채널에서는 channel activity index가 자동으로 이영훈으로 분기.
     "영훈": "slack://user/U0827J85M0A"
 
-  # ─── 채널 컨텍스트 분기 ───
-  # 특정 채널에서 ambiguous name을 다른 사람으로 해결.
+  # ─── 채널 컨텍스트 분기 (수동 fallback) ───
+  # channel activity index가 자동으로 처리하지만,
+  # 자동 분기로 해결되지 않는 엣지 케이스가 있으면 여기서 수동 지정.
   # channel 매칭은 case-insensitive substring match.
   # rules는 순서대로 평가, first match wins.
   # disambiguation(전역)보다 우선 적용됨.
-  context_rules:
-    - when:
-        channel: "01_edie"
-      resolve:
-        "영훈": "slack://user/U0AD537AMKJ"  # 에디팀 → 이영훈
-
-    - when:
-        channel: "80_법인차량"
-      resolve:
-        "영훈": "slack://user/U0AD537AMKJ"  # 법인차량 기안자 → 이영훈
+  # context_rules:
+  #   - when:
+  #       channel: "01_edie"
+  #     resolve:
+  #       "영훈": "slack://user/U0AD537AMKJ"  # 에디팀 → 이영훈
 
   # ─── 블랙리스트 ───
   # LLM이 추출하더라도 person 노드로 생성하지 않을 이름.

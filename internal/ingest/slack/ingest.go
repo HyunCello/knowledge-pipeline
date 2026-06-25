@@ -248,6 +248,28 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 	resolver := BuildResolver(rawData.Users, rawData.Channels)
 	RegisterKnownBotPackages(resolver)
 
+	// Build channel activity index from raw data.
+	// This enables data-driven disambiguation: when "영훈" is ambiguous,
+	// the resolver checks which candidates have been active in the current channel.
+	activityIdx := ingest.NewChannelActivityIndex()
+	for _, cm := range rawData.ChannelMsgs {
+		chName := cm.ChannelName
+		for _, msg := range cm.Messages {
+			// Message author
+			if msg.User != "" {
+				activityIdx.AddActivity(chName, fmt.Sprintf("slack://user/%s", msg.User))
+			}
+			// @mentioned users in text: <@U...>
+			for _, m := range mentionRegex.FindAllStringSubmatch(msg.Text, -1) {
+				if len(m) >= 2 {
+					activityIdx.AddActivity(chName, fmt.Sprintf("slack://user/%s", m[1]))
+				}
+			}
+		}
+	}
+	resolver.SetChannelActivity(activityIdx)
+	log.Printf("[slack] Channel activity index: %s", activityIdx.Stats())
+
 	// Inject resolver into the pipeline's NER adapter if applicable
 	if pipeline != nil && pipeline.NER != nil {
 		if adapter, ok := pipeline.NER.(*ingest.HybridEntityRelationAdapter); ok {

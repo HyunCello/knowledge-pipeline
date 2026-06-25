@@ -58,6 +58,13 @@ type EntityResolver struct {
 	// First matching rule wins. Falls through to global disambiguation if no match.
 	// e.g., [{When:{Channel:"01_edie"}, Resolve:{"영훈":"slack://user/U0AD537AMKJ"}}]
 	contextRules []ContextRuleConfig
+
+	// channelActivity: automatic channel→user activity index.
+	// Built from raw data (who posted or was @mentioned in each channel).
+	// Used for data-driven disambiguation: if "영훈" is ambiguous and only
+	// 천영훈 has been active in channel "02_software", resolve to 천영훈.
+	// This is the primary disambiguation mechanism — contextRules (YAML) is fallback.
+	channelActivity *ChannelActivityIndex
 }
 
 // NewEntityResolver creates an empty resolver.
@@ -166,6 +173,15 @@ type ContextConditionConfig struct {
 // Source adapters use it to pre-compute normalized forms for References.
 func (r *EntityResolver) Normalizer() *KoreanNameNormalizer {
 	return r.normalizer
+}
+
+// SetChannelActivity sets the channel activity index for data-driven
+// disambiguation. This should be called after BuildResolver and before
+// chunk processing.
+func (r *EntityResolver) SetChannelActivity(idx *ChannelActivityIndex) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.channelActivity = idx
 }
 
 // RegisterAlias maps an alias string to a canonical node ID.
@@ -394,9 +410,24 @@ func (r *EntityResolver) ResolveWithContext(name string, ctx *ResolveContext) (c
 				return canonical, true, 4
 			}
 		}
-		// Multiple matches — try disambiguation config
+		// Multiple matches — try disambiguation
 		if len(uris) > 1 {
-			// Tier 1.5a: Check context rules (channel-conditional)
+			// Tier 1.5a: Data-driven disambiguation via channel activity.
+			// If we know which users have been active in this channel,
+			// filter candidates to only those active here.
+			if ctx != nil && ctx.ChannelName != "" && r.channelActivity != nil {
+				filtered := r.channelActivity.FilterCandidatesByChannel(ctx.ChannelName, uris)
+				if len(filtered) == 1 {
+					if canonical, ok := r.uriIndex[filtered[0]]; ok {
+						r.mu.RUnlock()
+						return canonical, true, 4
+					}
+				}
+				// If still >1 after filtering, continue to next strategy
+				uris = filtered
+			}
+
+			// Tier 1.5b: Manual context rules (YAML, fallback)
 			if ctx != nil && ctx.ChannelName != "" && len(r.contextRules) > 0 {
 				for _, rule := range r.contextRules {
 					if rule.When.Channel != "" && strings.Contains(
@@ -409,7 +440,6 @@ func (r *EntityResolver) ResolveWithContext(name string, ctx *ResolveContext) (c
 								return canonical, true, 4
 							}
 						}
-						// Also try lowercase key match
 						if preferredURI, ok := rule.Resolve[key]; ok {
 							if canonical, ok := r.uriIndex[preferredURI]; ok {
 								r.mu.RUnlock()
@@ -420,7 +450,7 @@ func (r *EntityResolver) ResolveWithContext(name string, ctx *ResolveContext) (c
 				}
 			}
 
-			// Tier 1.5b: Check global disambiguation map
+			// Tier 1.5c: Global disambiguation map
 			if r.disambiguation != nil {
 				if preferredURI, ok := r.disambiguation[key]; ok {
 					if canonical, ok := r.uriIndex[preferredURI]; ok {

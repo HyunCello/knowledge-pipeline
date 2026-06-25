@@ -96,6 +96,7 @@ func MapChannelToNode(ch Channel) model.Node {
 
 	return model.Node{
 		NodeID:      nodeID("channel", ch.ID),
+		Name:        ch.Name,
 		EntityType:  chType,
 		Description: desc,
 		Source:      slackSource,
@@ -151,6 +152,7 @@ func MapUserToNode(u User) model.Node {
 
 	return model.Node{
 		NodeID:      nodeID("user", u.ID),
+		Name:        desc,
 		EntityType:  entityType,
 		Description: desc,
 		Source:      slackSource,
@@ -207,6 +209,7 @@ func MapMessageToNode(msg Message, channelName string) model.Node {
 
 	return model.Node{
 		NodeID:      nodeID("message", msg.Channel+":"+msg.TS),
+		Name:        userName,
 		EntityType:  entityType,
 		Description: desc,
 		Source:      slackSource,
@@ -357,6 +360,7 @@ func MapConversationToNode(win []Message, ch Channel, channelName string, window
 
 	return model.Node{
 		NodeID:      nodeID,
+		Name:        channelName,
 		EntityType:  "conversation",
 		Description: desc,
 		Source:      slackSource,

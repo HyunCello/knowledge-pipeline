@@ -125,41 +125,29 @@ func (e *HybridExtractor) runNER(text string) []Entity {
 	}
 }
 
-// mergeNERIntoLLM adds NER entities that the LLM didn't extract.
-// LLM entities take priority (they have descriptions + types from context).
-// NER entities that aren't in the LLM list are appended with source="ner".
+// mergeNERIntoLLM: NER is used as a pre-filter only.
+// NER entities are injected into the LLM prompt as hints (buildHybridPrompt).
+// After LLM extraction, we do NOT add NER-only entities that the LLM missed —
+// the LLM is the authority, NER is just a hint to guide it.
+// This prevents garbage NER entities (URL fragments, common nouns) from
+// polluting the KG.
 func mergeNERIntoLLM(llmEntities []Entity, nerEntities []Entity) []Entity {
-	if len(nerEntities) == 0 {
-		return llmEntities
-	}
-
-	seen := make(map[string]bool, len(llmEntities))
-	for _, e := range llmEntities {
-		seen[strings.ToLower(e.Name)] = true
-	}
-
-	merged := make([]Entity, 0, len(llmEntities)+len(nerEntities))
-	merged = append(merged, llmEntities...)
-
-	added := 0
-	for _, ne := range nerEntities {
-		key := strings.ToLower(ne.Name)
-		if !seen[key] {
-			seen[key] = true
-			// Mark as NER-sourced, no description (NER doesn't produce one)
-			ne.Source = "ner"
-			ne.Description = ""
-			ne.Tier = 1
-			merged = append(merged, ne)
-			added++
+	// NER entities are hints only — LLM output is the final result.
+	// Log how many NER hints were used by the LLM for diagnostics.
+	if len(nerEntities) > 0 {
+		seen := make(map[string]bool, len(llmEntities))
+		for _, e := range llmEntities {
+			seen[strings.ToLower(e.Name)] = true
 		}
+		matched := 0
+		for _, ne := range nerEntities {
+			if seen[strings.ToLower(ne.Name)] {
+				matched++
+			}
+		}
+		log.Printf("[hybrid] NER hints: %d total, %d matched by LLM, %d dropped (pre-filter mode)", len(nerEntities), matched, len(nerEntities)-matched)
 	}
-
-	if added > 0 {
-		log.Printf("[hybrid] NER补充: %d entities LLM missed", added)
-	}
-
-	return merged
+	return llmEntities
 }
 
 // buildHybridPrompt creates an LLM prompt that includes NER entity hints.
@@ -179,30 +167,44 @@ func buildHybridPrompt(text string, nerEntities []Entity) string {
 	}
 	hints.WriteString("]")
 
-	return fmt.Sprintf(`You are a Knowledge Graph Specialist. Extract entities and relationships from the input text.
+	return fmt.Sprintf(`You are a Knowledge Graph extractor. Read the text and output entities + relations as JSON.
 
-CRITICAL RULES FOR "name" FIELD:
-- The "name" MUST be the SHORT entity name as it appears in the text (1-5 words max).
-- DO NOT write a full sentence or description in the "name" field.
-- The "name" is the proper noun, technical term, or person name — NOT an explanation.
-- Examples of GOOD names: "김유현", "AeiROBOT", "SLAM", "Isaac Sim", "GLM-5.2"
-- Examples of BAD names: "김유현에게 순서를 기타려야 한다고 말한 대화 참여자", "로봇 아키텍처 및 Jetson을 기획하는 기업"
-- The "description" field is where you write the longer explanation.
+## Person Definition (CRITICAL)
 
-Write ALL descriptions in the SAME LANGUAGE as the input text. If the input is Korean, write descriptions in Korean. If English, write in English.
+A "person" entity MUST satisfy ALL of these conditions:
+1. It refers to ONE specific, identifiable human being.
+2. It has a REAL personal name (given name, full name, or nickname used as a name).
+3. The name is a proper noun, NOT a role/honorific/collective term.
 
----Entity Types---
-- person: Human individuals (use their actual name as "name")
-- organization: Companies, institutions, groups (use the org name as "name")
-- location: Geographic places (use the place name as "name")
-- event: Occurrences, incidents, meetings (use the event name as "name")
-- concept: Abstract ideas, theories (use the term as "name")
-- method: Procedures, techniques, algorithms (use the method name as "name")
-- content: Creative or informational works (use the title as "name")
-- artifact: Physical or digital objects (use the product/tool name as "name")
-- other: If no type fits
+A "person" is NOT any of the following — if the only reference is one of these, SKIP it:
+- Honorifics or titles: 교수님, 대표님, 선생님, 대표, 주무관, 팀장님, 부장님
+- Collective/demonstrative terms: 사람들, 분들, 작업자들, 엔지니어들, 멤버들, 우리 대표님, 저희 대표님
+- Role-only references without a name: "작성자", "참여자", "담당자", "대화 참여자"
+- Sentence fragments: "준우야", "친구인데", "사용자와", "황족제어님들"
+- System artifacts: UUID strings, Slack IDs (U + alphanumeric), commit hashes
 
----NER Hints (pre-extracted entities)---
+If someone is referred to ONLY by a title (e.g., "교수님이 말했다"), do NOT create a person entity.
+If someone has a real name (e.g., "김유현", "박준서", "toro"), create a person entity with that name.
+
+## Slack Format
+- [author_name] = the person's name. [김유현] → person "김유현"
+- @mentioned_name = the person's name. @도현구 → person "도현구"
+- Skip: raw Slack IDs (U081FQT6ZB5), [채널: ...] markers, UUID strings, commit hashes
+
+## Entity Types
+- person: A specific human with a real name (see Person Definition above)
+- organization: Companies, institutions, teams, groups
+- location: Geographic places, venues, cities
+- event: Meetings, competitions, occurrences
+- concept: Abstract ideas, theories, topics
+- method: Algorithms, techniques, procedures
+- content: Articles, videos, documents, papers
+- artifact: Software packages, tools, hardware, robot components, ROS nodes
+- other: Anything that doesn't fit above
+
+Note: Robot software (alice4_main, alice_vision, heroehs_state_estimator) = artifact, NOT person.
+
+## NER Hints (pre-extracted by local NER)
 The following entities were detected by a local NER system. Use these as hints:
 1. Include these entities in your output — use the NER name as the "name" field, and add a proper "description" from context.
 2. Also extract any ADDITIONAL entities the NER might have missed.
@@ -210,31 +212,17 @@ The following entities were detected by a local NER system. Use these as hints:
 
 NER entities: %s
 
----Instructions---
-1. Extract clearly defined entities. The "name" must be the SHORT name from the text.
-2. For each entity: "name" = short name (1-5 words), "type" = type, "description" = 1-sentence explanation.
-3. Extract direct relationships between entities.
-4. For each relationship: "subject" and "object" must be entity names from the entity list.
-5. Only extract relationships whose subject and object are both in the extracted entity list.
-6. Avoid duplicate entities and relationships.
-7. Write ALL descriptions in the SAME LANGUAGE as the input text.
+## Rules
+1. "name" = short proper noun (1-5 words). "description" = 1-sentence explanation.
+2. Write descriptions in the SAME LANGUAGE as the input text.
+3. "subject" and "object" in relations must match entity names exactly.
+4. No duplicate entities or relations.
 
----Input Text---
+## Input Text
 %s
 
----Output Format---
-Return ONLY a JSON object:
-{
-  "entities": [
-    {"name": "김유현", "type": "person", "description": "AeiROBOT 로봇축구 팀장"},
-    {"name": "SLAM", "type": "method", "description": "동시적 위치추정 및 지도작성 기술"}
-  ],
-  "relations": [
-    {"subject": "김유현", "predicate": "leads", "object": "AeiROBOT", "description": "김유현은 AeiROBOT 팀을 이끌고 있다", "confidence": 0.9}
-  ]
-}
-
-Return ONLY the JSON object, no other text.`, hints.String(), text)
+## Output (JSON only, no other text)
+{"entities":[{"name":"김유현","type":"person","description":"AeiROBOT 로봇축구 팀장"},{"name":"SLAM","type":"method","description":"동시적 위치추정 및 지도작성 기술"}],"relations":[{"subject":"김유현","predicate":"leads","object":"AeiROBOT","description":"김유현은 AeiROBOT 팀을 이끌고 있다","confidence":0.9}]}`, hints.String(), text)
 }
 
 // Extract runs the hybrid pipeline and returns entities only (for Extractor interface).

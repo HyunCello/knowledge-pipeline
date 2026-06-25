@@ -2,6 +2,7 @@ package chunk
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -83,6 +84,13 @@ func (sc *SlackChunker) Chunk(ctx context.Context, source string, docs []SourceD
 					CreatedAt:    now,
 					DocID:        windowID,
 					ChunkIndex:   i,
+				}
+				// Parse references from SourceDoc metadata
+				if refsJSON, ok := win.docs[0].Meta["references"]; ok && refsJSON != "" {
+					var refs map[string]string
+					if err := json.Unmarshal([]byte(refsJSON), &refs); err == nil && len(refs) > 0 {
+						chunk.References = refs
+					}
 				}
 				chunks = append(chunks, chunk)
 			}

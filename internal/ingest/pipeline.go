@@ -17,6 +17,13 @@ type Extractor interface {
 	Extract(ctx context.Context, text string, source string) ([]model.Node, []model.Edge, error)
 }
 
+// ContextExtractor extends Extractor with ResolveContext support.
+// If an adapter implements this, the pipeline will call ExtractWithContext
+// instead of Extract, enabling 4-tier entity resolution.
+type ContextExtractor interface {
+	ExtractWithContext(ctx context.Context, text string, source string, resolveCtx *ResolveContext) ([]model.Node, []model.Edge, error)
+}
+
 // PipelineConfig holds configuration for the ingest pipeline.
 type PipelineConfig struct {
 	// EmbedBatchSize is the number of chunks to embed in a single API call.
@@ -223,7 +230,17 @@ func (p *IngestPipeline) extractAndUpsertKG(ctx context.Context, chunks []model.
 			defer wg.Done()
 			for i := range jobs {
 				c := chunks[i]
-				nodes, edges, err := p.NER.Extract(ctx, c.Content, c.Source)
+				// Build ResolveContext from chunk metadata
+				resolveCtx := buildResolveContextFromChunk(c)
+				var nodes []model.Node
+				var edges []model.Edge
+				var err error
+				// Use ContextExtractor if available, else fall back to Extract
+				if ce, ok := p.NER.(ContextExtractor); ok {
+					nodes, edges, err = ce.ExtractWithContext(ctx, c.Content, c.Source, resolveCtx)
+				} else {
+					nodes, edges, err = p.NER.Extract(ctx, c.Content, c.Source)
+				}
 				results <- kgResult{chunkIdx: i, nodes: nodes, edges: edges, err: err}
 			}
 		}()
@@ -266,6 +283,20 @@ func (p *IngestPipeline) extractAndUpsertKG(ctx context.Context, chunks []model.
 
 	log.Printf("[pipeline] KG done: %d nodes, %d edges from %d chunks", totalNodes, totalEdges, len(chunks))
 	return totalNodes, totalEdges, nil
+}
+
+// buildResolveContextFromChunk extracts a ResolveContext from chunk metadata.
+// The chunk's SourceURI, Source, and References are used to build the context.
+func buildResolveContextFromChunk(c model.Chunk) *ResolveContext {
+	ctx := &ResolveContext{
+		Source:     c.Source,
+		SourceID:   c.SourceNodeID,
+		References: c.References, // populated by source adapter (e.g., Slack author → source_uri)
+	}
+	if len(c.References) > 0 {
+		// references present — will be used for Tier 0 resolution
+	}
+	return ctx
 }
 
 // UpsertStructuredNodes upserts structured metadata (channels, users, projects, etc.)

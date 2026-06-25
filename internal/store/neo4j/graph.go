@@ -82,7 +82,7 @@ func (s *GraphStore) ensureSchema(ctx context.Context) error {
 
 	// Full-text indexes for keyword search (Lucene-backed, returns BM25 scores)
 	fulltextIndexes := []string{
-		"CREATE FULLTEXT INDEX entity_fts IF NOT EXISTS FOR (e:Entity) ON EACH [e.id, e.description, e.type, e.aliases]",
+		"CREATE FULLTEXT INDEX entity_fts IF NOT EXISTS FOR (e:Entity) ON EACH [e.id, e.name, e.description, e.type, e.aliases]",
 		"CREATE FULLTEXT INDEX chunk_fts IF NOT EXISTS FOR (c:Chunk) ON EACH [c.content]",
 	}
 	for _, ft := range fulltextIndexes {
@@ -120,7 +120,7 @@ func (s *GraphStore) BatchCreateEntities(ctx context.Context, batch []map[string
 	}
 	cypher := `UNWIND $batch AS row
 		MERGE (e:Entity {id: row.id})
-		SET e.type = row.type, e.description = row.description, e.source = row.source,
+		SET e.name = row.name, e.type = row.type, e.description = row.description, e.source = row.source,
 		    e.category = row.category, e.confidence = row.confidence, e.rank = row.rank,
 		    e.created_by = row.created_by, e.source_uri = row.source_uri,
 		    e.valid_from = row.valid_from, e.valid_to = row.valid_to,
@@ -195,6 +195,7 @@ func nodeProps(n *model.Node) map[string]any {
 	}
 	return map[string]any{
 		"id":          n.NodeID,
+		"name":        n.Name,
 		"type":        n.EntityType,
 		"description": n.Description,
 		"source":      n.Source,
@@ -259,6 +260,7 @@ func nodeFromProps(props map[string]any) *model.Node {
 	}
 	return &model.Node{
 		NodeID:      getStr("id"),
+		Name:        getStr("name"),
 		EntityType:  getStr("type"),
 		Description: getStr("description"),
 		Source:      getStr("source"),
@@ -370,7 +372,7 @@ func (s *GraphStore) UpsertNode(n *model.Node) (bool, error) {
 
 	_, err := neo4j.ExecuteQuery(ctx, s.driver,
 		`MERGE (e:Entity {id: $id, group_id: $group_id})
-		 SET e.type = $type, e.description = $description, e.source = $source,
+		 SET e.name = $name, e.type = $type, e.description = $description, e.source = $source,
 		     e.category = $category, e.confidence = $confidence, e.rank = $rank,
 		     e.created_by = $created_by,
 		     e.source_uri = CASE WHEN $source_uri <> '' THEN $source_uri ELSE e.source_uri END,
@@ -470,7 +472,7 @@ func (s *GraphStore) InsertNode(n *model.Node) error {
 	ctx := context.Background()
 	props := nodeProps(n)
 	_, err := neo4j.ExecuteQuery(ctx, s.driver,
-		`CREATE (e:Entity {id: $id, type: $type, description: $description, source: $source,
+		`CREATE (e:Entity {id: $id, name: $name, type: $type, description: $description, source: $source,
 		   category: $category, confidence: $confidence, rank: $rank,
 		   created_by: $created_by, source_uri: $source_uri,
 		   valid_from: $valid_from, valid_to: $valid_to,
@@ -536,7 +538,7 @@ func (s *GraphStore) BulkInsertNodes(nodes []model.Node) (int, error) {
 		_, err := neo4j.ExecuteQuery(ctx, s.driver,
 			`UNWIND $rows AS row
 			 MERGE (e:Entity {id: row.id})
-			 SET e.type = row.type, e.description = row.description, e.source = row.source,
+			 SET e.name = row.name, e.type = row.type, e.description = row.description, e.source = row.source,
 			     e.category = row.category, e.confidence = row.confidence, e.rank = row.rank,
 			     e.created_by = row.created_by, e.source_uri = row.source_uri,
 			     e.valid_from = row.valid_from, e.valid_to = row.valid_to,
@@ -858,7 +860,7 @@ func (s *GraphStore) BulkUpsertNodes(nodes []model.Node) (int, error) {
 		_, err := neo4j.ExecuteQuery(ctx, s.driver,
 			`UNWIND $rows AS row
 			 MERGE (e:Entity {id: row.id, group_id: row.group_id})
-			 SET e.type = row.type, e.description = row.description, e.source = row.source,
+			 SET e.name = row.name, e.type = row.type, e.description = row.description, e.source = row.source,
 			     e.category = row.category, e.confidence = row.confidence, e.rank = row.rank,
 			     e.created_by = row.created_by,
 			     e.source_uri = CASE WHEN row.source_uri <> '' THEN row.source_uri ELSE e.source_uri END,

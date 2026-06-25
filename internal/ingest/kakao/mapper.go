@@ -44,6 +44,7 @@ func MapKakaoChatRoomToNode(room KakaoChatRoom) model.Node {
 
 	return model.Node{
 		NodeID:      kakaoNodeID("chatroom", room.ChatID),
+		Name:        room.ChatName,
 		EntityType:  room.ChatType, // "direct" or "group"
 		Description: desc,
 		Source:      kakaoSource,
@@ -75,6 +76,7 @@ func MapKakaoUserToNode(user KakaoUser) model.Node {
 
 	return model.Node{
 		NodeID:      kakaoNodeID("user", user.UserID),
+		Name:        user.Nickname,
 		EntityType:  "person",
 		Description: user.Nickname,
 		Source:      kakaoSource,
@@ -119,6 +121,7 @@ func MapKakaoMessageToNode(msg KakaoMessage, chatName, senderNickname string) mo
 
 	return model.Node{
 		NodeID:      kakaoNodeID("message", msg.MessageID),
+		Name:        senderNickname,
 		EntityType:  "message",
 		Description: desc,
 		Source:      kakaoSource,

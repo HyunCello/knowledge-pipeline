@@ -54,6 +54,7 @@ func MapIssueToNode(issue LinearIssue) model.Node {
 
 	return model.Node{
 		NodeID:      nodeID("issue", issue.ID),
+		Name:        issue.Title,
 		EntityType:  "issue",
 		Description: desc,
 		Source:      linearSource,
@@ -90,6 +91,7 @@ func MapProjectToNode(project LinearProject) model.Node {
 
 	return model.Node{
 		NodeID:      nodeID("project", project.ID),
+		Name:        project.Name,
 		EntityType:  "project",
 		Description: desc,
 		Source:      linearSource,
@@ -122,6 +124,7 @@ func MapUserToNode(user LinearUser) model.Node {
 
 	return model.Node{
 		NodeID:      nodeID("user", user.ID),
+		Name:        desc,
 		EntityType:  "person",
 		Description: desc,
 		Source:      linearSource,
@@ -147,6 +150,7 @@ func MapLabelToNode(label LinearLabel) model.Node {
 
 	return model.Node{
 		NodeID:      nodeID("label", label.ID),
+		Name:        label.Name,
 		EntityType:  "label",
 		Description: label.Name,
 		Source:      linearSource,
@@ -178,6 +182,7 @@ func MapTeamToNode(team LinearTeam) model.Node {
 
 	return model.Node{
 		NodeID:      nodeID("team", team.ID),
+		Name:        team.Name,
 		EntityType:  "team",
 		Description: desc,
 		Source:      linearSource,
@@ -204,6 +209,7 @@ func MapStateToNode(state LinearState) model.Node {
 
 	return model.Node{
 		NodeID:      nodeID("state", state.ID),
+		Name:        state.Name,
 		EntityType:  "status",
 		Description: state.Name,
 		Source:      linearSource,

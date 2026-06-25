@@ -209,6 +209,7 @@ func MapPageToNode(page NotionPage) model.Node {
 
 	return model.Node{
 		NodeID:      notionNodeID("page", page.ID),
+		Name:        getTitle(page),
 		EntityType:  entityType,
 		Description: desc,
 		Source:      notionSource,
@@ -242,6 +243,7 @@ func MapDatabaseToNode(db NotionDatabase) model.Node {
 
 	return model.Node{
 		NodeID:      notionNodeID("database", db.ID),
+		Name:        title,
 		EntityType:  "database",
 		Description: title,
 		Source:      notionSource,
@@ -422,6 +424,7 @@ func BuildPersonNodes(page NotionPage) []model.Node {
 
 			nodes = append(nodes, model.Node{
 				NodeID:      notionNodeID("person", person.ID),
+				Name:        person.Name,
 				EntityType:  "person",
 				Description: desc,
 				Source:      notionSource,

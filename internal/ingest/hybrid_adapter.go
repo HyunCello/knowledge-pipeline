@@ -8,6 +8,19 @@ import (
 	"github.com/hyuncello/kg/internal/model"
 )
 
+// isKoreanName checks if a string contains Korean characters.
+func isKoreanName(s string) bool {
+	for _, r := range s {
+		if r >= 0xAC00 && r <= 0xD7A3 { // Hangul Syllables
+			return true
+		}
+		if r >= 0x1100 && r <= 0x11FF { // Hangul Jamo
+			return true
+		}
+	}
+	return false
+}
+
 // HybridEntityRelationAdapter wraps a HybridExtractor (NER+LLM) for
 // single-pass entity+relation extraction with NER hints.
 // One chunk = one LLM call + one local NER call.
@@ -31,6 +44,11 @@ func (a *HybridEntityRelationAdapter) SetResolver(r *EntityResolver) {
 // Extract runs NER+LLM hybrid extraction and returns nodes + edges.
 // Implements ingest.Extractor.
 func (a *HybridEntityRelationAdapter) Extract(ctx context.Context, text string, source string) ([]model.Node, []model.Edge, error) {
+	return a.ExtractWithContext(ctx, text, source, nil)
+}
+
+// ExtractWithContext runs hybrid extraction with a ResolveContext for 4-tier resolution.
+func (a *HybridEntityRelationAdapter) ExtractWithContext(ctx context.Context, text string, source string, resolveCtx *ResolveContext) ([]model.Node, []model.Edge, error) {
 	result, err := a.hybrid.ExtractEntitiesAndRelations(text)
 	if err != nil {
 		return nil, nil, fmt.Errorf("hybrid extract: %w", err)
@@ -41,11 +59,25 @@ func (a *HybridEntityRelationAdapter) Extract(ctx context.Context, text string, 
 	for _, e := range result.Entities {
 		nodeID := e.Name
 		entityType := e.Type
+		sourceURI := ""
 
-		// Apply resolver: normalize name → canonical UUID, override type
+		// Build per-entity ResolveContext with EntityType for tier gating
+		entityCtx := resolveCtx
+		if resolveCtx != nil {
+			entityCtx = &ResolveContext{
+				Source:     resolveCtx.Source,
+				SourceID:   resolveCtx.SourceID,
+				References: resolveCtx.References,
+				EntityType: e.Type,
+			}
+		}
+
+		// Apply resolver: 4-tier resolution with context
 		if a.resolver != nil {
-			if canonical, ok := a.resolver.Resolve(e.Name); ok {
+			canonical, ok, _ := a.resolver.ResolveWithContext(e.Name, entityCtx)
+			if ok {
 				nodeID = canonical
+				sourceURI = a.resolver.lookupURIByCanonical(canonical)
 			}
 			if newType, ok := a.resolver.ResolveType(e.Name, e.Type); ok {
 				entityType = newType
@@ -54,9 +86,11 @@ func (a *HybridEntityRelationAdapter) Extract(ctx context.Context, text string, 
 
 		nodes = append(nodes, model.Node{
 			NodeID:      nodeID,
+			Name:        e.Name,
 			EntityType:  entityType,
 			Description: e.Description,
 			Source:      source,
+			SourceURI:   sourceURI,
 			Confidence:  e.Confidence,
 			Rank:        "normal",
 			CreatedBy:   e.Source, // "llm" or "ner"
@@ -70,11 +104,13 @@ func (a *HybridEntityRelationAdapter) Extract(ctx context.Context, text string, 
 		objID := r.Object
 
 		// Apply resolver to source/target
+		// For edges, we don't know the entity type, so use the original ctx
+		// (Tier 0/1 are exact match — no type gating needed there)
 		if a.resolver != nil {
-			if canonical, ok := a.resolver.Resolve(r.Subject); ok {
+			if canonical, ok, _ := a.resolver.ResolveWithContext(r.Subject, resolveCtx); ok {
 				subjID = canonical
 			}
-			if canonical, ok := a.resolver.Resolve(r.Object); ok {
+			if canonical, ok, _ := a.resolver.ResolveWithContext(r.Object, resolveCtx); ok {
 				objID = canonical
 			}
 		}

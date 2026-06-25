@@ -123,6 +123,7 @@ func MapFeedToNode(feed *gofeed.Feed, feedURL string) model.Node {
 
 	return model.Node{
 		NodeID:      rssNodeID("feed", feedURL),
+		Name:        feed.Title,
 		EntityType:  "feed",
 		Description: desc,
 		Source:      rssSource,
@@ -189,6 +190,7 @@ func MapFeedItemToNode(item *gofeed.Item, feedURL string) model.Node {
 
 	return model.Node{
 		NodeID:      rssNodeID("item", id),
+		Name:        item.Title,
 		EntityType:  "article",
 		Description: desc,
 		Source:      rssSource,
@@ -228,6 +230,7 @@ func MapAuthorToNode(name string) model.Node {
 
 	return model.Node{
 		NodeID:      rssNodeID("author", name),
+		Name:        name,
 		EntityType:  "person",
 		Description: name,
 		Source:      rssSource,

@@ -31,6 +31,7 @@ func registerCreateNodeTool(s *server.MCPServer, gs store.GraphStore) {
 
 		node := &model.Node{
 			NodeID:      uuid.New().String(),
+			Name:        name,
 			Description: name,
 			EntityType:  entityType,
 			Source:      source,

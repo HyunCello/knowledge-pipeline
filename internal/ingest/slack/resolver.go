@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/hyuncello/kg/internal/ingest"
@@ -34,7 +35,43 @@ func BuildResolver(users []User, channels []Channel) *ingest.EntityResolver {
 
 	for _, u := range users {
 		canonicalID := nodeID("user", u.ID)
+		sourceURI := fmt.Sprintf("slack://user/%s", u.ID)
 
+		// Determine display name
+		displayName := u.RealName
+		if displayName == "" {
+			displayName = u.DisplayName
+		}
+		if displayName == "" {
+			displayName = u.Profile.DisplayName24
+		}
+		if displayName == "" {
+			displayName = u.Name
+		}
+
+		// Build aliases list
+		aliases := []string{}
+		if u.Name != "" && u.Name != displayName {
+			aliases = append(aliases, u.Name)
+		}
+		if u.DisplayName != "" && u.DisplayName != displayName {
+			aliases = append(aliases, u.DisplayName)
+		}
+		if u.Profile.DisplayName24 != "" && u.Profile.DisplayName24 != displayName {
+			aliases = append(aliases, u.Profile.DisplayName24)
+		}
+
+		// Register structured person for 4-tier resolution
+		// Use displayName, or fall back to any available name
+		regName := displayName
+		if regName == "" {
+			regName = u.Name
+		}
+		if regName != "" {
+			r.RegisterStructuredPerson(regName, sourceURI, canonicalID, aliases)
+		}
+
+		// Also register aliases for legacy Resolve() compatibility
 		if u.RealName != "" {
 			r.RegisterAlias(u.RealName, canonicalID)
 		}

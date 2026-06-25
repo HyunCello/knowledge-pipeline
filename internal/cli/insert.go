@@ -54,6 +54,7 @@ Examples:
 			// --- Upsert node ---
 			node := &model.Node{
 				NodeID:      entityName,
+				Name:        entityName,
 				EntityType:  flagInsType,
 				Description: flagInsDesc,
 				Source:      flagInsSource,

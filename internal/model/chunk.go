@@ -30,4 +30,10 @@ type Chunk struct {
 	ChunkIndex   int       `json:"chunk_index"`
 	ContentHash  string    `json:"content_hash,omitempty"`
 	SeenToken    string    `json:"seen_token,omitempty"`
+
+	// References maps display names to source URIs for entity resolution.
+	// Populated by source adapters (e.g., Slack author → slack://user/{id}).
+	// Used by the entity resolver for Tier 0 (exact source URI match).
+	// Not stored in DuckDB — only used during ingest pipeline.
+	References map[string]string `json:"references,omitempty"`
 }

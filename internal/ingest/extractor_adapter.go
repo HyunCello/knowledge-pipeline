@@ -30,6 +30,11 @@ func (a *LLMEntityRelationAdapter) SetResolver(r *EntityResolver) {
 // Extract runs single-pass entity+relation extraction and returns nodes + edges.
 // Implements ingest.Extractor.
 func (a *LLMEntityRelationAdapter) Extract(ctx context.Context, text string, source string) ([]model.Node, []model.Edge, error) {
+	return a.ExtractWithContext(ctx, text, source, nil)
+}
+
+// ExtractWithContext runs extraction with a ResolveContext for 4-tier resolution.
+func (a *LLMEntityRelationAdapter) ExtractWithContext(ctx context.Context, text string, source string, resolveCtx *ResolveContext) ([]model.Node, []model.Edge, error) {
 	result, err := a.llm.ExtractEntitiesAndRelations(text)
 	if err != nil {
 		return nil, nil, fmt.Errorf("llm extract: %w", err)
@@ -40,11 +45,25 @@ func (a *LLMEntityRelationAdapter) Extract(ctx context.Context, text string, sou
 	for _, e := range result.Entities {
 		nodeID := e.Name
 		entityType := e.Type
+		sourceURI := ""
 
-		// Apply resolver: normalize name → canonical UUID, override type
+		// Build per-entity ResolveContext with EntityType for tier gating
+		entityCtx := resolveCtx
+		if resolveCtx != nil {
+			entityCtx = &ResolveContext{
+				Source:     resolveCtx.Source,
+				SourceID:   resolveCtx.SourceID,
+				References: resolveCtx.References,
+				EntityType: e.Type,
+			}
+		}
+
+		// Apply resolver: 4-tier resolution with context
 		if a.resolver != nil {
-			if canonical, ok := a.resolver.Resolve(e.Name); ok {
+			if canonical, ok, _ := a.resolver.ResolveWithContext(e.Name, entityCtx); ok {
 				nodeID = canonical
+				// Inherit source_uri from resolved entity
+				sourceURI = a.resolver.lookupURIByCanonical(canonical)
 			}
 			if newType, ok := a.resolver.ResolveType(e.Name, e.Type); ok {
 				entityType = newType
@@ -53,9 +72,11 @@ func (a *LLMEntityRelationAdapter) Extract(ctx context.Context, text string, sou
 
 		nodes = append(nodes, model.Node{
 			NodeID:      nodeID,
+			Name:        e.Name,
 			EntityType:  entityType,
 			Description: e.Description,
 			Source:      source,
+			SourceURI:   sourceURI,
 			Confidence:  e.Confidence,
 			Rank:        "normal",
 			CreatedBy:   "llm",
@@ -70,10 +91,10 @@ func (a *LLMEntityRelationAdapter) Extract(ctx context.Context, text string, sou
 
 		// Apply resolver to source/target
 		if a.resolver != nil {
-			if canonical, ok := a.resolver.Resolve(r.Subject); ok {
+			if canonical, ok, _ := a.resolver.ResolveWithContext(r.Subject, resolveCtx); ok {
 				subjID = canonical
 			}
-			if canonical, ok := a.resolver.Resolve(r.Object); ok {
+			if canonical, ok, _ := a.resolver.ResolveWithContext(r.Object, resolveCtx); ok {
 				objID = canonical
 			}
 		}

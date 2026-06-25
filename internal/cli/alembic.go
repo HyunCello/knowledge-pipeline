@@ -70,6 +70,7 @@ Upserts results into Neo4j (or DuckDB fallback).`,
 			for _, e := range extResult.Entities {
 				node := &model.Node{
 					NodeID:      e.Name,
+					Name:        e.Name,
 					EntityType:  e.Type,
 					Description: e.Description,
 					Source:      "hermes",

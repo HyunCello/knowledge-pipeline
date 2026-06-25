@@ -2,8 +2,10 @@ package slack
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
+	"math/rand"
 	"sort"
 	"strconv"
 	"strings"
@@ -250,13 +252,13 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 	if pipeline != nil && pipeline.NER != nil {
 		if adapter, ok := pipeline.NER.(*ingest.HybridEntityRelationAdapter); ok {
 			adapter.SetResolver(resolver)
-			log.Printf("[slack] IngestFromRaw: entity resolver enabled (%d aliases, %d type overrides)",
-				resolver.AliasCount(), resolver.TypeOverrideCount())
+			log.Printf("[slack] IngestFromRaw: entity resolver enabled (%d aliases, %d type overrides, %d nameIndex, %d uriIndex)",
+				resolver.AliasCount(), resolver.TypeOverrideCount(), resolver.NameIndexCount(), resolver.URICount())
 		}
 		if adapter, ok := pipeline.NER.(*ingest.LLMEntityRelationAdapter); ok {
 			adapter.SetResolver(resolver)
-			log.Printf("[slack] IngestFromRaw: entity resolver enabled (%d aliases, %d type overrides)",
-				resolver.AliasCount(), resolver.TypeOverrideCount())
+			log.Printf("[slack] IngestFromRaw: entity resolver enabled (%d aliases, %d type overrides, %d nameIndex, %d uriIndex)",
+				resolver.AliasCount(), resolver.TypeOverrideCount(), resolver.NameIndexCount(), resolver.URICount())
 		}
 	}
 
@@ -330,6 +332,55 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 			}
 
 			sourceURI := fmt.Sprintf("slack://conversation/%s/%s", cm.ChannelID, win[0].TS)
+
+			// Build references: author name → source_uri for Tier 0 resolution
+			// Include: full name, normalized name (성 떼기), display name, Slack username
+			refs := map[string]string{}
+			for _, msg := range win {
+				if msg.User == "" {
+					continue
+				}
+				// Find user
+				var user *User
+				for i := range rawData.Users {
+					if rawData.Users[i].ID == msg.User {
+						user = &rawData.Users[i]
+						break
+					}
+				}
+				if user == nil {
+					continue
+				}
+
+				uri := fmt.Sprintf("slack://user/%s", msg.User)
+
+				// Full real name (e.g., "천영훈")
+				if user.RealName != "" {
+					refs[user.RealName] = uri
+				}
+				// Display name (e.g., "애용이")
+				if user.DisplayName != "" && user.DisplayName != user.RealName {
+					refs[user.DisplayName] = uri
+				}
+				// Profile display name
+				if user.Profile.DisplayName24 != "" && user.Profile.DisplayName24 != user.RealName && user.Profile.DisplayName24 != user.DisplayName {
+					refs[user.Profile.DisplayName24] = uri
+				}
+				// Slack username (e.g., "arirang2067")
+				if user.Name != "" && user.Name != user.RealName && user.Name != user.DisplayName {
+					refs[user.Name] = uri
+				}
+				// Normalized form (성 떼기): "천영훈" → "영훈"
+				// This enables Tier 0 to resolve "영훈" when the chunk author is 천영훈
+				if user.RealName != "" && resolver != nil {
+					normalized, changed := resolver.Normalizer().Normalize(user.RealName)
+					if changed && normalized != user.RealName && normalized != "" {
+						refs[normalized] = uri
+					}
+				}
+			}
+			refsJSON, _ := json.Marshal(refs)
+
 			sourceDocs = append(sourceDocs, chunk.SourceDoc{
 				ID:        convNode.NodeID,
 				Content:   sb.String(),
@@ -337,6 +388,7 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 				Meta: map[string]string{
 					"channel":    cm.ChannelName,
 					"source_uri": sourceURI,
+					"references": string(refsJSON),
 				},
 			})
 		}
@@ -347,9 +399,10 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 		totalMessages, totalConversations, len(structNodes), len(structEdges), len(sourceDocs))
 
 	// Apply limit to sourceDocs (controls how many chunks go through LLM extraction)
+	// Random sampling instead of head-slice, so we get diverse channel coverage.
 	if si.limit > 0 && len(sourceDocs) > si.limit {
-		log.Printf("[slack] IngestFromRaw: limiting source docs from %d to %d (--limit)", len(sourceDocs), si.limit)
-		sourceDocs = sourceDocs[:si.limit]
+		log.Printf("[slack] IngestFromRaw: sampling %d from %d source docs (random shuffle)", si.limit, len(sourceDocs))
+		sourceDocs = shuffleSourceDocs(sourceDocs, si.limit)
 	}
 
 	// Dry-run check
@@ -872,4 +925,17 @@ func (si *Ingester) processChannel(ctx context.Context, ch Channel, userCache ma
 	}
 
 	return cr
+}
+
+// shuffleSourceDocs randomly samples n items from sourceDocs using Fisher-Yates.
+// This ensures diverse channel coverage when --limit is used for testing.
+func shuffleSourceDocs(docs []chunk.SourceDoc, n int) []chunk.SourceDoc {
+	if n >= len(docs) {
+		return docs
+	}
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	rng.Shuffle(len(docs), func(i, j int) {
+		docs[i], docs[j] = docs[j], docs[i]
+	})
+	return docs[:n]
 }

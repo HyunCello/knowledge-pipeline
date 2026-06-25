@@ -38,6 +38,7 @@ func NewGraphStore(dbPath string) (*GraphStore, error) {
 func (s *GraphStore) ensureSchema() error {
 	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS nodes (
 		id VARCHAR PRIMARY KEY,
+		name VARCHAR DEFAULT '',
 		type VARCHAR,
 		description VARCHAR,
 		source VARCHAR,
@@ -159,7 +160,7 @@ func jsonOrNull(s string) any {
 
 // GetNode retrieves a node by id.
 func (s *GraphStore) GetNode(id string) (*model.Node, error) {
-	query := `SELECT id, type, description, source, category, confidence, rank,
+	query := `SELECT id, name, type, description, source, category, confidence, rank,
 		created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count
 		FROM nodes WHERE id = $1`
 	row := s.db.QueryRow(query, id)
@@ -173,7 +174,7 @@ func (s *GraphStore) GetNode(id string) (*model.Node, error) {
 // GetNodeByDescription finds a node by its description (case-insensitive, partial match).
 // Returns the first match or sql.ErrNoRows.
 func (s *GraphStore) GetNodeByDescription(desc string) (*model.Node, error) {
-	query := `SELECT id, type, description, source, category, confidence, rank,
+	query := `SELECT id, name, type, description, source, category, confidence, rank,
 		created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count
 		FROM nodes WHERE description ILIKE $1 LIMIT 1`
 	row := s.db.QueryRow(query, "%"+desc+"%")
@@ -239,10 +240,10 @@ func (s *GraphStore) ResolveNodeID(input string) (string, error) {
 func (s *GraphStore) InsertNode(n *model.Node) error {
 	aliasesJSON, _ := json.Marshal(n.Aliases)
 
-	_, err := s.db.Exec(`INSERT INTO nodes (id, type, description, source, category,
+	_, err := s.db.Exec(`INSERT INTO nodes (id, name, type, description, source, category,
 		confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-		n.NodeID, n.EntityType, n.Description, n.Source, n.Category,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+		n.NodeID, n.Name, n.EntityType, n.Description, n.Source, n.Category,
 		n.Confidence, n.Rank, n.CreatedBy, n.SourceURI,
 		n.ValidFrom, n.ValidTo, jsonOrNull(n.Provenance), string(aliasesJSON), n.MergeCount)
 	return err
@@ -270,15 +271,15 @@ func (s *GraphStore) UpsertNode(n *model.Node) (bool, error) {
 	var exists bool
 	_ = s.db.QueryRow(`SELECT true FROM nodes WHERE id = $1`, n.NodeID).Scan(&exists)
 
-	args := []any{n.NodeID, n.EntityType, n.Description, n.Source, n.Category,
+	args := []any{n.NodeID, n.Name, n.EntityType, n.Description, n.Source, n.Category,
 		n.Confidence, n.Rank, n.CreatedBy, n.SourceURI,
 		n.ValidFrom, n.ValidTo, jsonOrNull(n.Provenance), string(aliasesJSON), n.MergeCount}
 
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
-		_, err = s.db.Exec(`INSERT OR REPLACE INTO nodes (id, type, description, source, category,
+		_, err = s.db.Exec(`INSERT OR REPLACE INTO nodes (id, name, type, description, source, category,
 			confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
 			args...)
 		if err == nil {
 			return !exists, nil
@@ -346,9 +347,9 @@ func (s *GraphStore) BulkInsertNodes(nodes []model.Node) (int, error) {
 	}
 	defer tx.Rollback()
 
-	stmt, err := tx.Prepare(`INSERT INTO nodes (id, type, description, source, category,
+	stmt, err := tx.Prepare(`INSERT INTO nodes (id, name, type, description, source, category,
 		confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`)
 	if err != nil {
 		return 0, err
 	}
@@ -357,7 +358,7 @@ func (s *GraphStore) BulkInsertNodes(nodes []model.Node) (int, error) {
 	inserted := 0
 	for _, n := range nodes {
 		aliasesJSON, _ := json.Marshal(n.Aliases)
-		_, err := stmt.Exec(n.NodeID, n.EntityType, n.Description, n.Source, n.Category,
+		_, err := stmt.Exec(n.NodeID, n.Name, n.EntityType, n.Description, n.Source, n.Category,
 			n.Confidence, n.Rank, n.CreatedBy, n.SourceURI,
 			n.ValidFrom, n.ValidTo, jsonOrNull(n.Provenance), string(aliasesJSON), n.MergeCount)
 		if err == nil {
@@ -634,6 +635,7 @@ func (s *GraphStore) SetWatermark(source, resourceID, watermark string) error {
 
 func scanNode(row *sql.Row) (*model.Node, error) {
 	var n model.Node
+	var name sql.NullString
 	var aliasesJSON sql.NullString
 	var provenance sql.NullString
 	var validFrom sql.NullString
@@ -642,13 +644,14 @@ func scanNode(row *sql.Row) (*model.Node, error) {
 	var createdBy sql.NullString
 
 	err := row.Scan(
-		&n.NodeID, &n.EntityType, &n.Description, &n.Source, &n.Category,
+		&n.NodeID, &name, &n.EntityType, &n.Description, &n.Source, &n.Category,
 		&n.Confidence, &n.Rank, &createdBy, &sourceURI,
 		&validFrom, &validTo, &provenance, &aliasesJSON, &n.MergeCount,
 	)
 	if err != nil {
 		return nil, err
 	}
+	n.Name = name.String
 	n.Provenance = provenance.String
 	n.ValidFrom = validFrom.String
 	n.ValidTo = validTo.String
@@ -672,9 +675,9 @@ func (s *GraphStore) BulkUpsertNodes(nodes []model.Node) (int, error) {
 	}
 	defer tx.Rollback()
 
-	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO nodes (id, type, description, source, category,
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO nodes (id, name, type, description, source, category,
 		confidence, rank, created_by, source_uri, valid_from, valid_to, provenance, aliases, merge_count)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`)
 	if err != nil {
 		return 0, err
 	}
@@ -683,7 +686,7 @@ func (s *GraphStore) BulkUpsertNodes(nodes []model.Node) (int, error) {
 	upserted := 0
 	for _, n := range nodes {
 		aliasesJSON, _ := json.Marshal(n.Aliases)
-		_, err := stmt.Exec(n.NodeID, n.EntityType, n.Description, n.Source, n.Category,
+		_, err := stmt.Exec(n.NodeID, n.Name, n.EntityType, n.Description, n.Source, n.Category,
 			n.Confidence, n.Rank, n.CreatedBy, n.SourceURI,
 			n.ValidFrom, n.ValidTo, jsonOrNull(n.Provenance), string(aliasesJSON), n.MergeCount)
 		if err == nil {

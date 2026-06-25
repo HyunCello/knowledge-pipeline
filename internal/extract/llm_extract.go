@@ -171,70 +171,54 @@ func (e *LLMExtractor) ExtractEntitiesAndRelations(text string) (*ExtractResult,
 // entities AND relationships from a chunk in a single LLM call.
 // Output format: JSON with separate entity and relation arrays.
 func buildEntityRelationPrompt(text string) string {
-	return fmt.Sprintf(`You are a Knowledge Graph Specialist. Extract entities and relationships from the input text.
+	return fmt.Sprintf(`You are a Knowledge Graph extractor. Read the text and output entities + relations as JSON.
 
-CRITICAL RULES FOR "name" FIELD:
-- The "name" MUST be the SHORT entity name as it appears in the text (1-5 words max).
-- DO NOT write a full sentence or description in the "name" field.
-- The "name" is the proper noun, technical term, or person name — NOT an explanation.
-- Examples of GOOD names: "김유현", "AeiROBOT", "SLAM", "Isaac Sim", "GLM-5.2"
-- Examples of BAD names: "김유현에게 순서를 기타려야 한다고 말한 대화 참여자", "로봇 아키텍처 및 Jetson을 기획하는 기업"
-- The "description" field is where you write the longer explanation.
+## Person Definition (CRITICAL)
 
-SPECIAL RULES FOR SLACK CONVERSATIONS:
-- The text uses [author_name] tags to mark who said each message. Use the name inside [brackets] as the person's "name" field.
-- Example: "[김유현] 내일 회의 잡았어" → extract person entity with name="김유현"
-- Mentions appear as @name (e.g., @도현구). Use the name after @ as the person's "name" field.
-- DO NOT extract raw Slack user IDs (e.g., U081FQT6ZB5, U081V8UAZ35) as entities. If you see such IDs, skip them.
-- DO NOT extract channel markers like [채널: ...] as entities.
+A "person" entity MUST satisfy ALL of these conditions:
+1. It refers to ONE specific, identifiable human being.
+2. It has a REAL personal name (given name, full name, or nickname used as a name).
+3. The name is a proper noun, NOT a role/honorific/collective term.
 
-Write ALL descriptions in the SAME LANGUAGE as the input text. If the input is Korean, write descriptions in Korean. If English, write in English.
+A "person" is NOT any of the following — if the only reference is one of these, SKIP it:
+- Honorifics or titles: 교수님, 대표님, 선생님, 대표, 주무관, 팀장님, 부장님
+- Collective/demonstrative terms: 사람들, 분들, 작업자들, 엔지니어들, 멤버들, 우리 대표님, 저희 대표님
+- Role-only references without a name: "작성자", "참여자", "담당자", "대화 참여자"
+- Sentence fragments: "준우야", "친구인데", "사용자와", "황족제어님들"
+- System artifacts: UUID strings, Slack IDs (U + alphanumeric), commit hashes
 
----Entity Types---
-- person: Human individuals (use their actual name as "name"). Do NOT classify robot software packages, ROS nodes, or bot accounts as person.
-  Do NOT classify generic references, honorifics, or demonstratives as person. Examples of what is NOT a person:
-  - "사람들", "분들", "교수님", "대표님", "선생님", "저희 대표님", "우리 대표님", "엔지니어", "작업자들"
-  - "준우야", "준우라", "친구인데", "사용자와" (these are sentence fragments, not names)
-  - "황족제어님들", "선생님이 사람" (descriptive phrases, not names)
-  If you cannot identify a specific person's actual name, do NOT create a person entity.
-- organization: Companies, institutions, groups (use the org name as "name")
-- location: Geographic places (use the place name as "name")
-- event: Occurrences, incidents, meetings (use the event name as "name")
-- concept: Abstract ideas, theories (use the term as "name")
-- method: Procedures, techniques, algorithms (use the method name as "name")
-- content: Creative or informational works (use the title as "name")
-- artifact: Physical or digital objects, software packages, tools, ROS nodes, robot components (use the product/tool name as "name")
-- other: If no type fits
+If someone is referred to ONLY by a title (e.g., "교수님이 말했다"), do NOT create a person entity.
+If someone has a real name (e.g., "김유현", "박준서", "toro"), create a person entity with that name.
 
-IMPORTANT: Robot software packages (e.g., alice4_main, alice_vision, heroehs_state_estimator, alice_simulation) are artifacts, NOT persons.
+## Slack Format
+- [author_name] = the person's name. [김유현] → person "김유현"
+- @mentioned_name = the person's name. @도현구 → person "도현구"
+- Skip: raw Slack IDs (U081FQT6ZB5), [채널: ...] markers, UUID strings, commit hashes
 
----Instructions---
-1. Extract clearly defined entities. The "name" must be the SHORT name from the text.
-2. For each entity: "name" = short name (1-5 words), "type" = type, "description" = 1-sentence explanation.
-3. Extract direct relationships between entities.
-4. For each relationship: "subject" and "object" must be entity names from the entity list.
-5. Only extract relationships whose subject and object are both in the extracted entity list.
-6. Avoid duplicate entities and relationships.
-7. Write ALL descriptions in the SAME LANGUAGE as the input text.
-8. Use the [author_name] tag as the person's name. Use @mentioned_name as the person's name.
-9. Skip raw Slack IDs (U + alphanumeric), channel markers, and timestamps as entities.
+## Entity Types
+- person: A specific human with a real name (see Person Definition above)
+- organization: Companies, institutions, teams, groups
+- location: Geographic places, venues, cities
+- event: Meetings, competitions, occurrences
+- concept: Abstract ideas, theories, topics
+- method: Algorithms, techniques, procedures
+- content: Articles, videos, documents, papers
+- artifact: Software packages, tools, hardware, robot components, ROS nodes
+- other: Anything that doesn't fit above
 
----Input Text---
+Note: Robot software (alice4_main, alice_vision, heroehs_state_estimator) = artifact, NOT person.
+
+## Rules
+1. "name" = short proper noun (1-5 words). "description" = 1-sentence explanation.
+2. Write descriptions in the SAME LANGUAGE as the input text.
+3. "subject" and "object" in relations must match entity names exactly.
+4. No duplicate entities or relations.
+
+## Input Text
 %s
 
----Output Format---
-Return ONLY a JSON object:
-{
-  "entities": [
-    {"name": "김유현", "type": "person", "description": "AeiROBOT 로봇축구 팀장"},
-    {"name": "SLAM", "type": "method", "description": "동시적 위치추정 및 지도작성 기술"}
-  ],
-  "relations": [
-    {"subject": "김유현", "predicate": "leads", "object": "AeiROBOT", "description": "김유현은 AeiROBOT 팀을 이끌고 있다", "confidence": 0.9}
-  ]
-}
-
-Return ONLY the JSON object, no other text.`, text)
+## Output (JSON only, no other text)
+{"entities":[{"name":"김유현","type":"person","description":"AeiROBOT 로봇축구 팀장"},{"name":"SLAM","type":"method","description":"동시적 위치추정 및 지도작성 기술"}],"relations":[{"subject":"김유현","predicate":"leads","object":"AeiROBOT","description":"김유현은 AeiROBOT 팀을 이끌고 있다","confidence":0.9}]}`, text)
 }
 
 // parseEntityRelationResponse parses the combined entity+relation JSON response.
@@ -286,7 +270,81 @@ func parseEntityRelationResponse(content string) ([]Entity, []Relation) {
 		}
 	}
 
+	// Post-filter: remove non-person entities that slipped through
+	resp.Entities = filterNonPersons(resp.Entities)
+
 	return resp.Entities, resp.Relations
+}
+
+// filterNonPersons removes entities that are classified as "person" but are
+// actually honorifics, collective terms, role-only references, or system artifacts.
+// This is a safety net — the LLM prompt already instructs against these, but
+// LLMs don't always comply.
+func filterNonPersons(entities []Entity) []Entity {
+	// Korean honorifics/titles that are NOT person names
+	honorifics := map[string]bool{
+		"교수님": true, "대표님": true, "선생님": true, "대표": true,
+		"주무관": true, "팀장님": true, "부장님": true, "사장님": true,
+		"과장님": true, "차장님": true, "이사님": true, "원장님": true,
+		"대표자": true, "대표님들": true,
+	}
+	// Collective/demonstrative terms
+	collective := map[string]bool{
+		"사람들": true, "분들": true, "작업자들": true, "엔지니어들": true,
+		"멤버들": true, "우리 대표님": true, "저희 대표님": true,
+		"황족제어님들": true, "선생님들": true, "교수님들": true,
+	}
+	// Role-only references (no actual name)
+	roleOnly := map[string]bool{
+		"작성자": true, "참여자": true, "담당자": true, "대화 참여자": true,
+		"작성자들": true, "참여자들": true,
+	}
+
+	var filtered []Entity
+	dropped := 0
+	for _, e := range entities {
+		if e.Type == "person" {
+			name := strings.TrimSpace(e.Name)
+			if honorifics[name] || collective[name] || roleOnly[name] {
+				log.Printf("[llm] post-filter: dropped non-person %q (type=person but is honorific/collective/role)", name)
+				dropped++
+				continue
+			}
+			// Check for UUID-like names
+			if isUUIDLike(name) {
+				log.Printf("[llm] post-filter: dropped UUID-like person %q", name)
+				dropped++
+				continue
+			}
+		}
+		filtered = append(filtered, e)
+	}
+	if dropped > 0 {
+		log.Printf("[llm] post-filter: removed %d non-person entities", dropped)
+	}
+	return filtered
+}
+
+// isUUIDLike checks if a string looks like a UUID or hash.
+func isUUIDLike(s string) bool {
+	// UUID format: 8-4-4-4-12 hex
+	if len(s) == 36 && s[8] == '-' && s[13] == '-' && s[18] == '-' && s[23] == '-' {
+		return true
+	}
+	// Short hash: 7-8 hex chars
+	if len(s) >= 7 && len(s) <= 40 {
+		allHex := true
+		for _, c := range s {
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				allHex = false
+				break
+			}
+		}
+		if allHex {
+			return true
+		}
+	}
+	return false
 }
 
 // buildExtractPrompt creates the extraction prompt (entity-only, legacy).

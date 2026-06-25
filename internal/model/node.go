@@ -11,6 +11,7 @@ package model
 // DuckDB fallback에서는 무시된다 (공유 지식).
 type Node struct {
 	NodeID      string   `json:"id"`
+	Name        string   `json:"name"`
 	EntityType  string   `json:"type"`
 	Description string   `json:"description"`
 	Source      string   `json:"source"`

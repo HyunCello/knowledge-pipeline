@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 
@@ -12,6 +13,11 @@ import (
 // It maintains an alias map built from structured data (e.g., Slack users)
 // so that LLM-extracted names like "Kim Yu-hyun" or "U081FQT6ZB5" resolve
 // to the same canonical UUID as "김유현".
+//
+// The resolver supports two modes:
+//   - Resolve(name): legacy exact-match lookup (backward compatible)
+//   - ResolveWithContext(name, ctx): 4-tier resolution pipeline with
+//     source context, Korean normalization, and fuzzy matching
 type EntityResolver struct {
 	mu       sync.RWMutex
 	aliasMap map[string]string // alias (lowercase) → canonical node ID
@@ -20,6 +26,23 @@ type EntityResolver struct {
 	reverseMap map[string]string
 	// typeOverrides reclassifies entities by name (e.g., bot packages → artifact)
 	typeOverrides map[string]string
+
+	// --- New fields for 4-tier resolution ---
+
+	// nameIndex maps normalized names → list of source URIs.
+	// Multiple URIs per name = possible homonym (동명이인).
+	// e.g. {"김유현": ["slack://user/U081FQT6ZB5"], "유현": ["slack://user/U081FQT6ZB5"]}
+	nameIndex map[string][]string
+
+	// uriIndex maps source URI → canonical node ID (UUID).
+	// e.g. {"slack://user/U081FQT6ZB5": "34748ee1-..."}
+	uriIndex map[string]string
+
+	// normalizer for Korean name processing (성 떼기, 호칭 stripping)
+	normalizer *KoreanNameNormalizer
+
+	// fuzzy for entropy-gated JaroWinkler matching
+	fuzzy *FuzzyMatcher
 }
 
 // NewEntityResolver creates an empty resolver.
@@ -28,7 +51,17 @@ func NewEntityResolver() *EntityResolver {
 		aliasMap:      make(map[string]string),
 		reverseMap:    make(map[string]string),
 		typeOverrides: make(map[string]string),
+		nameIndex:     make(map[string][]string),
+		uriIndex:      make(map[string]string),
+		normalizer:    NewKoreanNameNormalizer(),
+		fuzzy:         NewFuzzyMatcher(),
 	}
+}
+
+// Normalizer returns the Korean name normalizer used by this resolver.
+// Source adapters use it to pre-compute normalized forms for References.
+func (r *EntityResolver) Normalizer() *KoreanNameNormalizer {
+	return r.normalizer
 }
 
 // RegisterAlias maps an alias string to a canonical node ID.
@@ -36,6 +69,9 @@ func NewEntityResolver() *EntityResolver {
 // All aliases are stored lowercase for case-insensitive matching.
 // The first alias registered for a canonical ID becomes the display name
 // in the reverse map (used for mention text replacement).
+//
+// If a sourceURI is associated with this alias (via a prior RegisterStructuredPerson
+// call for the same canonicalID), the alias is also added to nameIndex.
 func (r *EntityResolver) RegisterAlias(alias, canonicalID string) {
 	if alias == "" || canonicalID == "" {
 		return
@@ -47,6 +83,13 @@ func (r *EntityResolver) RegisterAlias(alias, canonicalID string) {
 	// Set reverse map only if not already set (first registered name wins)
 	if _, exists := r.reverseMap[canonicalID]; !exists {
 		r.reverseMap[canonicalID] = alias // preserve original case
+	}
+	// Also add to nameIndex if we know the sourceURI for this canonicalID
+	for uri, cid := range r.uriIndex {
+		if cid == canonicalID {
+			r.nameIndex[key] = appendUnique(r.nameIndex[key], uri)
+			break
+		}
 	}
 }
 
@@ -62,8 +105,98 @@ func (r *EntityResolver) RegisterTypeOverride(name, entityType string) {
 	r.typeOverrides[strings.ToLower(strings.TrimSpace(name))] = entityType
 }
 
+// RegisterStructuredPerson registers a structured person (from Slack/Linear/Notion)
+// into the name index and URI index for 4-tier resolution.
+//
+// displayName: the person's name as shown in the source (e.g., "김유현")
+// sourceURI: the source-specific URI (e.g., "slack://user/U081FQT6ZB5")
+// canonicalID: the UUID that this person maps to
+// aliases: additional names/aliases for this person (e.g., ["yuhyunkim", "유현"])
+//
+// This populates:
+//   - nameIndex: displayName + each alias → sourceURI
+//   - uriIndex: sourceURI → canonicalID
+//   - aliasMap: displayName + each alias → canonicalID (for legacy Resolve)
+func (r *EntityResolver) RegisterStructuredPerson(displayName, sourceURI, canonicalID string, aliases []string) {
+	if displayName == "" || sourceURI == "" || canonicalID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	// Register in uriIndex
+	r.uriIndex[sourceURI] = canonicalID
+
+	// Register displayName in nameIndex
+	key := strings.ToLower(strings.TrimSpace(displayName))
+	r.nameIndex[key] = appendUnique(r.nameIndex[key], sourceURI)
+
+	// Also register in aliasMap for legacy Resolve()
+	r.aliasMap[key] = canonicalID
+	if _, exists := r.reverseMap[canonicalID]; !exists {
+		r.reverseMap[canonicalID] = displayName
+	}
+
+	// Register each alias
+	for _, alias := range aliases {
+		if alias == "" {
+			continue
+		}
+		aliasKey := strings.ToLower(strings.TrimSpace(alias))
+		r.nameIndex[aliasKey] = appendUnique(r.nameIndex[aliasKey], sourceURI)
+		r.aliasMap[aliasKey] = canonicalID
+	}
+
+	// Also register normalized forms (성 떼기, 호칭 stripping) into nameIndex
+	if r.normalizer != nil {
+		normalized, changed := r.normalizer.Normalize(displayName)
+		if changed {
+			normKey := strings.ToLower(strings.TrimSpace(normalized))
+			r.nameIndex[normKey] = appendUnique(r.nameIndex[normKey], sourceURI)
+		}
+		// Also normalize each alias
+		for _, alias := range aliases {
+			if alias == "" {
+				continue
+			}
+			aliasNorm, aliasChanged := r.normalizer.Normalize(alias)
+			if aliasChanged {
+				aliasNormKey := strings.ToLower(strings.TrimSpace(aliasNorm))
+				r.nameIndex[aliasNormKey] = appendUnique(r.nameIndex[aliasNormKey], sourceURI)
+			}
+		}
+	}
+}
+
+// LoadStructuredPersons bulk-registers structured persons from nodes.
+// Each node should have Name, SourceURI, and NodeID set.
+// This is called once at ingest start, before chunk processing.
+func (r *EntityResolver) LoadStructuredPersons(nodes []model.Node) {
+	count := 0
+	for _, n := range nodes {
+		if n.EntityType != "person" || n.SourceURI == "" || n.NodeID == "" {
+			continue
+		}
+		displayName := n.Name
+		if displayName == "" {
+			displayName = n.Description
+		}
+		if displayName == "" {
+			continue
+		}
+		aliases := n.Aliases
+		if aliases == nil {
+			aliases = []string{}
+		}
+		r.RegisterStructuredPerson(displayName, n.SourceURI, n.NodeID, aliases)
+		count++
+	}
+	log.Printf("[resolver] Loaded %d structured persons into name index", count)
+}
+
 // Resolve attempts to find a canonical node ID for a given name.
 // Returns the canonical ID and true if found, or the original name and false.
+// This is the legacy exact-match lookup (backward compatible).
 func (r *EntityResolver) Resolve(name string) (string, bool) {
 	if name == "" {
 		return name, false
@@ -75,6 +208,162 @@ func (r *EntityResolver) Resolve(name string) (string, bool) {
 		return canonical, true
 	}
 	return name, false
+}
+
+// ResolveWithContext resolves an entity name using the 4-tier pipeline.
+// This is the primary resolution method for LLM-extracted entities.
+//
+// Tier 0: Source URI exact match (ctx.References) → level4
+// Tier 1: Name index exact match (nameIndex) → level4
+// Tier 2: Korean normalized match (성 떼기 + 호칭 stripping) → level1
+//         — ONLY for person entities (non-person names skip this tier)
+// Tier 3: Fuzzy match (JaroWinkler on jamo, entropy-gated) → level1
+//         — ONLY for person entities
+//
+// Returns (canonicalID, found, assuranceLevel).
+// assuranceLevel: 4 (Tier 0/1), 1 (Tier 2/3), 0 (not found → new node)
+func (r *EntityResolver) ResolveWithContext(name string, ctx *ResolveContext) (canonicalID string, found bool, assurance int) {
+	if name == "" {
+		return name, false, 0
+	}
+
+	// Determine if this is a person entity — only persons get Tier 2/3
+	// (Korean normalization + fuzzy matching). Non-person entities (concepts,
+	// artifacts, organizations, etc.) should NOT be fuzzy-matched to person names.
+	isPerson := ctx != nil && ctx.EntityType == "person"
+
+	// Tier 0: Source URI exact match via References
+	if ctx != nil && len(ctx.References) > 0 {
+		// Try exact name match
+		if uri, ok := ctx.References[name]; ok {
+			r.mu.RLock()
+			if canonical, ok := r.uriIndex[uri]; ok {
+				r.mu.RUnlock()
+				return canonical, true, 4
+			}
+			r.mu.RUnlock()
+		}
+		// Try case-insensitive match
+		lowerName := strings.ToLower(strings.TrimSpace(name))
+		for refName, uri := range ctx.References {
+			if strings.ToLower(strings.TrimSpace(refName)) == lowerName {
+				r.mu.RLock()
+				if canonical, ok := r.uriIndex[uri]; ok {
+					r.mu.RUnlock()
+					return canonical, true, 4
+				}
+				r.mu.RUnlock()
+			}
+		}
+		// Try normalized match against References
+		if r.normalizer != nil {
+			normalized, _ := r.normalizer.Normalize(name)
+			if normalized != name {
+				if uri, ok := ctx.References[normalized]; ok {
+					r.mu.RLock()
+					if canonical, ok := r.uriIndex[uri]; ok {
+						r.mu.RUnlock()
+						return canonical, true, 4
+					}
+					r.mu.RUnlock()
+				}
+			}
+		}
+	}
+
+	// Tier 1: Name index exact match
+	r.mu.RLock()
+	key := strings.ToLower(strings.TrimSpace(name))
+	if uris, ok := r.nameIndex[key]; ok {
+		if len(uris) == 1 {
+			// Single match — deterministic
+			if canonical, ok := r.uriIndex[uris[0]]; ok {
+				r.mu.RUnlock()
+				return canonical, true, 4
+			}
+		}
+		// Multiple matches — try source filtering
+		if len(uris) > 1 && ctx != nil && ctx.Source != "" {
+			// Filter URIs by source prefix
+			sourcePrefix := extractSourcePrefix(ctx.Source)
+			filtered := filterBySource(uris, sourcePrefix)
+			if len(filtered) == 1 {
+				if canonical, ok := r.uriIndex[filtered[0]]; ok {
+					r.mu.RUnlock()
+					return canonical, true, 4
+				}
+			}
+			// Still ambiguous → don't merge, fall through to Tier 2/3
+		}
+		// Ambiguous — don't auto-merge, but continue to lower tiers
+	}
+	r.mu.RUnlock()
+
+	// Tier 2: Korean normalized match (성 떼기 + 호칭 stripping)
+	// ONLY for person entities — non-person names should not be normalized
+	// to match person names (e.g., "점심" should not match "임재심").
+	if isPerson && r.normalizer != nil {
+		normalized, changed := r.normalizer.Normalize(name)
+		if changed {
+			r.mu.RLock()
+			normKey := strings.ToLower(strings.TrimSpace(normalized))
+			if uris, ok := r.nameIndex[normKey]; ok {
+				if len(uris) == 1 {
+					if canonical, ok := r.uriIndex[uris[0]]; ok {
+						r.mu.RUnlock()
+						return canonical, true, 1
+					}
+				}
+				// Multiple — try source filter
+				if len(uris) > 1 && ctx != nil && ctx.Source != "" {
+					sourcePrefix := extractSourcePrefix(ctx.Source)
+					filtered := filterBySource(uris, sourcePrefix)
+					if len(filtered) == 1 {
+						if canonical, ok := r.uriIndex[filtered[0]]; ok {
+							r.mu.RUnlock()
+							return canonical, true, 1
+						}
+					}
+				}
+			}
+			r.mu.RUnlock()
+		}
+	}
+
+	// Tier 3: Fuzzy match (JaroWinkler on jamo, entropy-gated)
+	// ONLY for person entities — prevents false positives like "점심"→person
+	if isPerson && r.fuzzy != nil && r.normalizer != nil {
+		// Normalize the query name for fuzzy matching
+		queryNorm, _ := r.normalizer.Normalize(name)
+		queryLower := strings.ToLower(strings.TrimSpace(queryNorm))
+
+		// Collect all candidate names from nameIndex
+		r.mu.RLock()
+		var candidates []string
+		for idxKey := range r.nameIndex {
+			candidates = append(candidates, idxKey)
+		}
+		r.mu.RUnlock()
+
+		if len(candidates) > 0 {
+			bestMatch, score := r.fuzzy.BestMatch(queryLower, candidates)
+			if bestMatch != "" && score >= r.fuzzy.MinSimilarity {
+				r.mu.RLock()
+				if uris, ok := r.nameIndex[bestMatch]; ok {
+					if len(uris) == 1 {
+						if canonical, ok := r.uriIndex[uris[0]]; ok {
+							r.mu.RUnlock()
+							return canonical, true, 1
+						}
+					}
+				}
+				r.mu.RUnlock()
+			}
+		}
+	}
+
+	// Not found — return original name, caller should create new node
+	return name, false, 0
 }
 
 // ResolveType returns the overridden entity type for a name, if any.
@@ -113,6 +402,39 @@ func (r *EntityResolver) ResolveNode(n *model.Node) (*model.Node, bool) {
 	return &resolved, changed
 }
 
+// ResolveNodeWithContext applies 4-tier resolution to a node using context.
+// Returns the potentially modified node, whether any change was made, and the assurance level.
+func (r *EntityResolver) ResolveNodeWithContext(n *model.Node, ctx *ResolveContext) (*model.Node, bool, int) {
+	changed := false
+	resolved := *n // copy
+
+	// Resolve node ID via 4-tier pipeline
+	assurance := 0
+	if canonical, ok, a := r.ResolveWithContext(n.NodeID, ctx); ok && canonical != n.NodeID {
+		resolved.NodeID = canonical
+		changed = true
+		assurance = a
+
+		// If resolved to a structured person, inherit source_uri
+		r.mu.RLock()
+		for uri, cid := range r.uriIndex {
+			if cid == canonical {
+				resolved.SourceURI = uri
+				break
+			}
+		}
+		r.mu.RUnlock()
+	}
+
+	// Apply type override
+	if newType, ok := r.ResolveType(n.NodeID, n.EntityType); ok && newType != n.EntityType {
+		resolved.EntityType = newType
+		changed = true
+	}
+
+	return &resolved, changed, assurance
+}
+
 // ResolveEdge applies alias resolution to edge source/target IDs.
 // Returns the potentially modified edge and whether any change was made.
 func (r *EntityResolver) ResolveEdge(e *model.Edge) (*model.Edge, bool) {
@@ -129,6 +451,27 @@ func (r *EntityResolver) ResolveEdge(e *model.Edge) (*model.Edge, bool) {
 	}
 
 	// Recompute edge ID if source or target changed
+	if changed {
+		resolved.EdgeID = fmt.Sprintf("%s|%s|%s", resolved.SourceID, resolved.Relation, resolved.TargetID)
+	}
+
+	return &resolved, changed
+}
+
+// ResolveEdgeWithContext applies 4-tier resolution to edge source/target IDs.
+func (r *EntityResolver) ResolveEdgeWithContext(e *model.Edge, ctx *ResolveContext) (*model.Edge, bool) {
+	changed := false
+	resolved := *e // copy
+
+	if canonical, ok, _ := r.ResolveWithContext(e.SourceID, ctx); ok && canonical != e.SourceID {
+		resolved.SourceID = canonical
+		changed = true
+	}
+	if canonical, ok, _ := r.ResolveWithContext(e.TargetID, ctx); ok && canonical != e.TargetID {
+		resolved.TargetID = canonical
+		changed = true
+	}
+
 	if changed {
 		resolved.EdgeID = fmt.Sprintf("%s|%s|%s", resolved.SourceID, resolved.Relation, resolved.TargetID)
 	}
@@ -170,6 +513,26 @@ func (r *EntityResolver) TypeOverrideCount() int {
 	return len(r.typeOverrides)
 }
 
+// NameIndexCount returns the number of unique names in the name index.
+func (r *EntityResolver) NameIndexCount() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.nameIndex)
+}
+
+// URICount returns the number of source URIs in the URI index.
+func (r *EntityResolver) URICount() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.uriIndex)
+}
+
 // ResolveEdges applies alias resolution to a slice of edges.
 // Returns the resolved slice.
 func (r *EntityResolver) ResolveEdges(edges []model.Edge) []model.Edge {
@@ -184,4 +547,52 @@ func (r *EntityResolver) ResolveEdges(edges []model.Edge) []model.Edge {
 	return result
 }
 
+// lookupURIByCanonical finds the source URI for a given canonical ID.
+// Returns empty string if not found.
+func (r *EntityResolver) lookupURIByCanonical(canonicalID string) string {
+	if r == nil || canonicalID == "" {
+		return ""
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for uri, cid := range r.uriIndex {
+		if cid == canonicalID {
+			return uri
+		}
+	}
+	return ""
+}
 
+// --- Helpers ---
+
+// appendUnique appends s to list only if not already present.
+func appendUnique(list []string, s string) []string {
+	for _, existing := range list {
+		if existing == s {
+			return list
+		}
+	}
+	return append(list, s)
+}
+
+// extractSourcePrefix extracts the source prefix for filtering.
+// "slack" → "slack://", "mcp:claude-desktop" → "mcp://"
+func extractSourcePrefix(source string) string {
+	if strings.HasPrefix(source, "mcp:") {
+		// MCP sources: "mcp:claude-desktop" → "mcp://claude-desktop"
+		agent := strings.TrimPrefix(source, "mcp:")
+		return "mcp://" + agent
+	}
+	return source + "://"
+}
+
+// filterBySource returns only URIs that start with the given source prefix.
+func filterBySource(uris []string, sourcePrefix string) []string {
+	var filtered []string
+	for _, uri := range uris {
+		if strings.HasPrefix(uri, sourcePrefix) {
+			filtered = append(filtered, uri)
+		}
+	}
+	return filtered
+}

@@ -64,6 +64,21 @@ func BuildResolver(users []User, channels []Channel) *ingest.EntityResolver {
 			displayName = u.Name
 		}
 
+		// Skip deleted users with no real_name — their profile.display_name
+		// may collide with active users (e.g., two "김의진" accounts where
+		// one is deleted). Only register if we have a real_name to avoid
+		// polluting the nameIndex with stale aliases.
+		if u.Deleted && u.RealName == "" {
+			// Still register the Slack user ID as alias so historical
+			// mentions by ID can resolve, but don't add display name
+			// to nameIndex (avoids homonym collision).
+			r.RegisterAlias(u.ID, canonicalID)
+			if u.Name != "" {
+				r.RegisterAlias(u.Name, canonicalID)
+			}
+			continue
+		}
+
 		// Build aliases list
 		aliases := []string{}
 		if u.Name != "" && u.Name != displayName {

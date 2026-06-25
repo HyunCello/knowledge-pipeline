@@ -31,7 +31,19 @@ func (s *GraphStore) groupIDOrDefault() string {
 // NewGraphStore connects to Neo4j, verifies connectivity, and ensures the
 // schema (constraints + vector index) exists.
 func NewGraphStore(uri, username, password string) (*GraphStore, error) {
-	driver, err := neo4j.NewDriverWithContext(uri, neo4j.BasicAuth(username, password, ""))
+	driver, err := neo4j.NewDriverWithContext(uri, neo4j.BasicAuth(username, password, ""),
+		// Configure connection pool for long-running ingest scenarios.
+		// LLM extraction can take 30+ min with zero Neo4j queries during that time.
+		// ConnectionLivenessCheckTimeout (default: disabled/MaxInt64) must be set
+		// so the pool validates idle connections before reuse — otherwise a
+		// server-side closed connection causes a nil-pointer panic on next query.
+		func(c *neo4j.Config) {
+			c.MaxConnectionLifetime = 2 * time.Hour
+			c.ConnectionLivenessCheckTimeout = 30 * time.Second
+			c.MaxConnectionPoolSize = 100
+			c.SocketKeepalive = true
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("neo4j new driver: %w", err)
 	}
@@ -48,6 +60,14 @@ func NewGraphStore(uri, username, password string) (*GraphStore, error) {
 		return nil, fmt.Errorf("neo4j ensure schema: %w", err)
 	}
 	return s, nil
+}
+
+// ensureDriver checks if the driver is nil and returns an error instead of panicking.
+func (s *GraphStore) ensureDriver() error {
+	if s == nil || s.driver == nil {
+		return fmt.Errorf("neo4j driver is nil — store not initialized or closed")
+	}
+	return nil
 }
 
 // Driver returns the underlying neo4j driver (used by VectorStore to share
@@ -360,15 +380,21 @@ func (s *GraphStore) ResolveNodeID(input string) (string, error) {
 // UpsertNode inserts or updates a node using MERGE. Returns (created, error).
 // MERGE 시 group_id를 포함하여 에이전트별 그래프 분리를 보장한다.
 func (s *GraphStore) UpsertNode(n *model.Node) (bool, error) {
+	if err := s.ensureDriver(); err != nil {
+		return false, err
+	}
 	ctx := context.Background()
 	props := nodeProps(n)
 	// Check existence first to report created vs updated
-	checkRes, _ := neo4j.ExecuteQuery(ctx, s.driver,
+	checkRes, checkErr := neo4j.ExecuteQuery(ctx, s.driver,
 		`MATCH (e:Entity {id: $id, group_id: $group_id}) RETURN e.id AS id LIMIT 1`,
 		map[string]any{"id": n.NodeID, "group_id": props["group_id"]},
 		neo4j.EagerResultTransformer,
 	)
-	exists := len(checkRes.Records) > 0
+	exists := false
+	if checkErr == nil && checkRes != nil {
+		exists = len(checkRes.Records) > 0
+	}
 
 	_, err := neo4j.ExecuteQuery(ctx, s.driver,
 		`MERGE (e:Entity {id: $id, group_id: $group_id})
@@ -397,15 +423,21 @@ func (s *GraphStore) UpsertNode(n *model.Node) (bool, error) {
 // 이를 통해 팩트 변경 시 이전 엣지의 시간적 유효성을 추적할 수 있다.
 // (Graphiti의 bi-temporal 패턴 참고)
 func (s *GraphStore) UpsertEdge(e *model.Edge) (bool, error) {
+	if err := s.ensureDriver(); err != nil {
+		return false, err
+	}
 	ctx := context.Background()
 	now := time.Now().UTC().Format(time.RFC3339)
 	// Check existence
-	checkRes, _ := neo4j.ExecuteQuery(ctx, s.driver,
+	checkRes, checkErr := neo4j.ExecuteQuery(ctx, s.driver,
 		`MATCH ()-[r:RELATES_TO {id: $id}]->() RETURN r.id AS id LIMIT 1`,
 		map[string]any{"id": e.EdgeID},
 		neo4j.EagerResultTransformer,
 	)
-	exists := len(checkRes.Records) > 0
+	exists := false
+	if checkErr == nil && checkRes != nil {
+		exists = len(checkRes.Records) > 0
+	}
 
 	// Temporal: 같은 source+target+relation을 가진 기존 엣지 무효화
 	// (valid_to가 비어있거나 NULL인 현재 유효한 엣지만 대상)

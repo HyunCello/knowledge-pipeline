@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"fmt"
+	"log"
 
 	"github.com/hyuncello/kg/internal/extract"
 	"github.com/hyuncello/kg/internal/model"
@@ -55,10 +56,22 @@ func (a *HybridEntityRelationAdapter) ExtractWithContext(ctx context.Context, te
 	}
 
 	// Convert entities → nodes (with resolver applied)
+	// Also strip honorifics from person names (e.g., "승표님" → "승표", "재욱샘" → "재욱")
 	nodes := make([]model.Node, 0, len(result.Entities))
 	for _, e := range result.Entities {
-		nodeID := e.Name
+		entityName := e.Name
 		entityType := e.Type
+
+		// Strip honorifics from person names before resolution
+		if entityType == "person" && a.resolver != nil && a.resolver.Normalizer() != nil {
+			stripped := a.resolver.Normalizer().StripHonorifics(entityName)
+			if stripped != entityName {
+				log.Printf("[adapter] stripped honorific: %q → %q", entityName, stripped)
+				entityName = stripped
+			}
+		}
+
+		nodeID := entityName
 		sourceURI := ""
 
 		// Build per-entity ResolveContext with EntityType for tier gating
@@ -74,19 +87,27 @@ func (a *HybridEntityRelationAdapter) ExtractWithContext(ctx context.Context, te
 
 		// Apply resolver: 4-tier resolution with context
 		if a.resolver != nil {
-			canonical, ok, _ := a.resolver.ResolveWithContext(e.Name, entityCtx)
+			canonical, ok, assurance := a.resolver.ResolveWithContext(entityName, entityCtx)
 			if ok {
 				nodeID = canonical
 				sourceURI = a.resolver.lookupURIByCanonical(canonical)
+			} else if entityType == "person" {
+				log.Printf("[adapter] unresolved person: %q (type=%s, assurance=%d, source=%s, channel=%s)",
+					entityName, entityType, assurance, source, func() string {
+						if resolveCtx != nil {
+							return resolveCtx.ChannelName
+						}
+						return ""
+					}())
 			}
-			if newType, ok := a.resolver.ResolveType(e.Name, e.Type); ok {
+			if newType, ok := a.resolver.ResolveType(entityName, e.Type); ok {
 				entityType = newType
 			}
 		}
 
 		nodes = append(nodes, model.Node{
 			NodeID:      nodeID,
-			Name:        e.Name,
+			Name:        entityName,
 			EntityType:  entityType,
 			Description: e.Description,
 			Source:      source,
@@ -115,11 +136,20 @@ func (a *HybridEntityRelationAdapter) ExtractWithContext(ctx context.Context, te
 			}
 		}
 
+		// Skip self-loops (entity → same entity)
+		if subjID == objID {
+			log.Printf("[adapter] skipped self-loop: %q --[%s]--> %q", subjID, r.Predicate, objID)
+			continue
+		}
+
+		// Normalize relation type
+		relType := NormalizeRelation(r.Predicate)
+
 		edges = append(edges, model.Edge{
-			EdgeID:     fmt.Sprintf("%s|%s|%s", subjID, r.Predicate, objID),
+			EdgeID:     fmt.Sprintf("%s|%s|%s", subjID, relType, objID),
 			SourceID:   subjID,
 			TargetID:   objID,
-			Relation:   r.Predicate,
+			Relation:   relType,
 			Confidence: r.Confidence,
 			Source:     source,
 			Rank:       "normal",

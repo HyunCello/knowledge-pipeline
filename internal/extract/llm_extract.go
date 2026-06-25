@@ -25,7 +25,7 @@ func NewLLMExtractor(apiBase, model, apiKey string) *LLMExtractor {
 		apiBase:    apiBase,
 		model:      model,
 		apiKey:     apiKey,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
+		httpClient: &http.Client{Timeout: 60 * time.Second},
 	}
 }
 
@@ -278,6 +278,7 @@ func parseEntityRelationResponse(content string) ([]Entity, []Relation) {
 
 // filterNonPersons removes entities that are classified as "person" but are
 // actually honorifics, collective terms, role-only references, or system artifacts.
+// Also filters noise entities (common nouns, URL fragments, shell commands).
 // This is a safety net — the LLM prompt already instructs against these, but
 // LLMs don't always comply.
 func filterNonPersons(entities []Entity) []Entity {
@@ -286,27 +287,56 @@ func filterNonPersons(entities []Entity) []Entity {
 		"교수님": true, "대표님": true, "선생님": true, "대표": true,
 		"주무관": true, "팀장님": true, "부장님": true, "사장님": true,
 		"과장님": true, "차장님": true, "이사님": true, "원장님": true,
-		"대표자": true, "대표님들": true,
+		"대표자": true, "대표님들": true, "박사님": true, "기사님": true,
+		"교수님대표님": true, "택배기사님": true,
 	}
 	// Collective/demonstrative terms
 	collective := map[string]bool{
 		"사람들": true, "분들": true, "작업자들": true, "엔지니어들": true,
 		"멤버들": true, "우리 대표님": true, "저희 대표님": true,
 		"황족제어님들": true, "선생님들": true, "교수님들": true,
+		"연구원들": true, "평가위원": true, "신규입사자 분들": true,
+		"한희대 학생": true, "핸들러": true, "자문위원": true,
 	}
 	// Role-only references (no actual name)
 	roleOnly := map[string]bool{
 		"작성자": true, "참여자": true, "담당자": true, "대화 참여자": true,
-		"작성자들": true, "참여자들": true,
+		"작성자들": true, "참여자들": true, "영양사": true, "선생님": true,
+		"마스터": true, "입주자": true,
+	}
+	// Common nouns that should not be entities
+	commonNouns := map[string]bool{
+		"측정": true, "파이프라인": true, "아이디어": true, "추론": true,
+		"왼손": true, "저장": true, "마인드": true, "가입": true,
+		"등록": true, "주의": true, "로그인": true, "계정": true,
+		"선택": true, "참고": true, "부탁": true, "기반": true,
+		"인간": true, "인식": true, "적용": true, "처리": true,
+		"메뉴": true, "돼지국밥": true, "장애물": true, "시리얼": true,
+		"계약서": true, "세금계산서": true,
+	}
+	// URL fragments / shell commands / code snippets
+	urlFragments := map[string]bool{
+		"software": true, "amp": true, "mailto": true, "fsSL": true,
+		"sh": true, "sudo": true, "pwd": true, "up": true,
+		"gt": true, "fromPWA": true, "tailnet": true, "pwtailscale": true,
+		"datagen": true, "vla": true,
 	}
 
 	var filtered []Entity
 	dropped := 0
 	for _, e := range entities {
+		name := strings.TrimSpace(e.Name)
+
+		// Drop empty names
+		if name == "" {
+			dropped++
+			continue
+		}
+
+		// Person-specific filters
 		if e.Type == "person" {
-			name := strings.TrimSpace(e.Name)
 			if honorifics[name] || collective[name] || roleOnly[name] {
-				log.Printf("[llm] post-filter: dropped non-person %q (type=person but is honorific/collective/role)", name)
+				log.Printf("[llm] post-filter: dropped non-person %q (honorific/collective/role)", name)
 				dropped++
 				continue
 			}
@@ -317,12 +347,79 @@ func filterNonPersons(entities []Entity) []Entity {
 				continue
 			}
 		}
+
+		// Common noun filter (any type)
+		if commonNouns[name] {
+			log.Printf("[llm] post-filter: dropped common noun %q", name)
+			dropped++
+			continue
+		}
+
+		// URL fragment / shell command filter
+		if urlFragments[name] {
+			log.Printf("[llm] post-filter: dropped URL/code fragment %q", name)
+			dropped++
+			continue
+		}
+
+		// Drop random hex strings (URL tokens, hash fragments)
+		if isRandomHex(name) {
+			log.Printf("[llm] post-filter: dropped random hex %q", name)
+			dropped++
+			continue
+		}
+
+		// Drop single-char names (too ambiguous)
+		if len([]rune(name)) <= 1 {
+			log.Printf("[llm] post-filter: dropped single-char entity %q", name)
+			dropped++
+			continue
+		}
+
 		filtered = append(filtered, e)
 	}
 	if dropped > 0 {
-		log.Printf("[llm] post-filter: removed %d non-person entities", dropped)
+		log.Printf("[llm] post-filter: removed %d noise entities", dropped)
 	}
 	return filtered
+}
+
+// isRandomHex checks if a string is a random hex/base64 fragment (URL tokens, etc.)
+// Catches things like "hWUjF", "RHZuaTFHbGN", "MWxOcytiZz"
+func isRandomHex(s string) bool {
+	// Only check short strings (3-20 chars) that are all alphanumeric
+	// and have no Korean characters
+	if len(s) < 5 || len(s) > 20 {
+		return false
+	}
+	hasKorean := false
+	for _, r := range s {
+		if r >= 0xAC00 && r <= 0xD7A3 {
+			hasKorean = true
+			break
+		}
+	}
+	if hasKorean {
+		return false
+	}
+	// Check if it's mixed case alphanumeric with no spaces (typical of tokens)
+	hasUpper := false
+	hasLower := false
+	hasDigit := false
+	for _, r := range s {
+		if r >= 'A' && r <= 'Z' {
+			hasUpper = true
+		} else if r >= 'a' && r <= 'z' {
+			hasLower = true
+		} else if r >= '0' && r <= '9' {
+			hasDigit = true
+		} else {
+			return false // has special char — not a token
+		}
+	}
+	// Random tokens typically have mixed case + digits, no vowels pattern
+	// Be conservative: only drop if it looks like a random string (mixed case + digit, 5+ chars)
+	return hasUpper && hasLower && hasDigit && len(s) >= 5
 }
 
 // isUUIDLike checks if a string looks like a UUID or hash.

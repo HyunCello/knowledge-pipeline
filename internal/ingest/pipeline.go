@@ -87,6 +87,12 @@ func (p *IngestPipeline) ProcessChunks(ctx context.Context, chunks []model.Chunk
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				nerErr = fmt.Errorf("KG extraction panicked: %v", r)
+				log.Printf("[pipeline] PANIC recovered in KG extraction: %v", r)
+			}
+		}()
 		nCount, eCount, err := p.extractAndUpsertKG(ctx, chunks)
 		nodesUpserted = nCount
 		edgesUpserted = eCount

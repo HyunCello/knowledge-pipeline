@@ -36,4 +36,10 @@ type Chunk struct {
 	// Used by the entity resolver for Tier 0 (exact source URI match).
 	// Not stored in DuckDB — only used during ingest pipeline.
 	References map[string]string `json:"references,omitempty"`
+
+	// ChannelName carries the source channel/group name for context-aware
+	// disambiguation (e.g., "02_software" → 천영훈, "01_edie" → 이영훈).
+	// Populated by source chunkers from SourceDoc.Meta["channel"].
+	// Not stored in DuckDB — only used during ingest pipeline.
+	ChannelName string `json:"channel_name,omitempty"`
 }

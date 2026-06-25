@@ -68,13 +68,13 @@ func (sc *SlackChunker) Chunk(ctx context.Context, source string, docs []SourceD
 
 			// Use first doc's ID as the parent window ID, with window index
 			windowID := fmt.Sprintf("%s-window-%d", win.docs[0].ID, win.index)
-			sourceURI := win.docs[0].Meta["source_uri"]
-			if sourceURI == "" {
-				sourceURI = windowID
-			}
-
+			ch := win.docs[0].Meta["channel"]
 			for i, part := range parts {
 				chunkID := fmt.Sprintf("%s-chunk-%d", windowID, i)
+				sourceURI := win.docs[0].Meta["source_uri"]
+				if sourceURI == "" {
+					sourceURI = windowID
+				}
 				chunk := model.Chunk{
 					ChunkID:      chunkID,
 					SourceNodeID: windowID,
@@ -84,6 +84,7 @@ func (sc *SlackChunker) Chunk(ctx context.Context, source string, docs []SourceD
 					CreatedAt:    now,
 					DocID:        windowID,
 					ChunkIndex:   i,
+					ChannelName:  ch,
 				}
 				// Parse references from SourceDoc metadata
 				if refsJSON, ok := win.docs[0].Meta["references"]; ok && refsJSON != "" {

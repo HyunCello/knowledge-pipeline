@@ -289,9 +289,10 @@ func (p *IngestPipeline) extractAndUpsertKG(ctx context.Context, chunks []model.
 // The chunk's SourceURI, Source, and References are used to build the context.
 func buildResolveContextFromChunk(c model.Chunk) *ResolveContext {
 	ctx := &ResolveContext{
-		Source:     c.Source,
-		SourceID:   c.SourceNodeID,
-		References: c.References, // populated by source adapter (e.g., Slack author → source_uri)
+		Source:      c.Source,
+		SourceID:    c.SourceNodeID,
+		References:  c.References, // populated by source adapter (e.g., Slack author → source_uri)
+		ChannelName: c.ChannelName,
 	}
 	if len(c.References) > 0 {
 		// references present — will be used for Tier 0 resolution

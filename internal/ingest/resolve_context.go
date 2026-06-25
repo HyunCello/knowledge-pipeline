@@ -27,6 +27,12 @@ type ResolveContext struct {
 	// Used to gate Tier 2/3 (Korean normalization + fuzzy matching) to person entities only.
 	// Non-person entities should NOT be fuzzy-matched to person names.
 	EntityType string
+
+	// ChannelName is the source channel/group name (e.g., "02_software", "01_edie").
+	// Used by Tier 1.5 (context-aware disambiguation) to resolve ambiguous names
+	// based on which channel the mention appeared in.
+	// e.g., "영훈" in "01_edie" → 이영훈, "영훈" in "02_software" → 천영훈.
+	ChannelName string
 }
 
 // NewResolveContext creates a ResolveContext with an initialized References map.

@@ -13,6 +13,38 @@ import (
 	"github.com/hyuncello/kg/internal/storeinit"
 )
 
+// toResolverConfig converts config.ResolverCfg to ingest.ResolverConfig.
+// Returns nil if the resolver config is empty (no special cases configured).
+func toResolverConfig(cfg config.ResolverCfg) *ingest.ResolverConfig {
+	if len(cfg.Aliases) == 0 && len(cfg.Disambiguation) == 0 &&
+		len(cfg.Blocklist) == 0 && len(cfg.TypeOverrides) == 0 &&
+		len(cfg.ExtraHonorifics) == 0 && len(cfg.ExtraSurnames) == 0 &&
+		len(cfg.ContextRules) == 0 &&
+		cfg.FuzzyThreshold == 0 && !cfg.DisableFuzzy {
+		return nil
+	}
+	rc := &ingest.ResolverConfig{
+		Aliases:         cfg.Aliases,
+		Disambiguation:  cfg.Disambiguation,
+		Blocklist:       cfg.Blocklist,
+		TypeOverrides:   cfg.TypeOverrides,
+		ExtraHonorifics: cfg.ExtraHonorifics,
+		ExtraSurnames:   cfg.ExtraSurnames,
+		FuzzyThreshold:  cfg.FuzzyThreshold,
+		DisableFuzzy:    cfg.DisableFuzzy,
+	}
+	// Convert context rules
+	for _, cr := range cfg.ContextRules {
+		rc.ContextRules = append(rc.ContextRules, ingest.ContextRuleConfig{
+			When: ingest.ContextConditionConfig{
+				Channel: cr.When.Channel,
+			},
+			Resolve: cr.Resolve,
+		})
+	}
+	return rc
+}
+
 func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit int, dbPath string, incremental bool, fetchOnly bool, fromRaw string) error {
 	// Load config for RawDir
 	cfg, err := config.Load("")
@@ -62,6 +94,12 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 			return err
 		}
 		defer cleanup()
+
+		// Apply resolver config from YAML
+		resolverCfg := toResolverConfig(cfg.Resolver)
+		if resolverCfg != nil {
+			slack.SetResolverConfig(resolverCfg)
+		}
 
 		result, err := ingester.IngestFromRaw(ctx, pipeline, &rawData)
 		if err != nil {

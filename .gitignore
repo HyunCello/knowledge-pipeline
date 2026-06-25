@@ -3,6 +3,9 @@ workspace/
 *.bak
 *.tmp
 
+# Local resolver overrides (user-specific, not committed)
+config/resolver.local.yaml
+
 # Python
 __pycache__/
 *.py[cod]

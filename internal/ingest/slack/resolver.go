@@ -7,6 +7,16 @@ import (
 	"github.com/hyuncello/kg/internal/ingest"
 )
 
+// resolverCfg is the optional resolver config from YAML.
+// Set by the ingest pipeline before BuildResolver is called.
+var resolverCfg *ingest.ResolverConfig
+
+// SetResolverConfig sets the resolver config for the next BuildResolver call.
+// Called by the ingest pipeline when config.ResolverCfg is populated.
+func SetResolverConfig(cfg *ingest.ResolverConfig) {
+	resolverCfg = cfg
+}
+
 // BuildResolver creates an EntityResolver pre-populated with Slack user aliases.
 // For each user, it registers:
 //   - real_name (e.g., "김유현")
@@ -19,6 +29,11 @@ import (
 // of deactivated accounts still resolve to a canonical node.
 func BuildResolver(users []User, channels []Channel) *ingest.EntityResolver {
 	r := ingest.NewEntityResolver()
+
+	// Apply resolver config if provided (from YAML)
+	if resolverCfg != nil {
+		r.ApplyConfig(*resolverCfg)
+	}
 
 	// Build a map of DM channel user IDs → channel name for name inference.
 	dmNameMap := make(map[string]string)

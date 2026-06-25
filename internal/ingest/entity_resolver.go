@@ -43,6 +43,21 @@ type EntityResolver struct {
 
 	// fuzzy for entropy-gated JaroWinkler matching
 	fuzzy *FuzzyMatcher
+
+	// --- Config-driven special cases ---
+
+	// blocklist: names that should never be resolved or created as person.
+	blocklist map[string]bool
+
+	// disambiguation: ambiguous name → preferred source_uri.
+	// e.g. {"영훈": "slack://user/U0827J85M0A"}  # 영훈 → 천영훈
+	disambiguation map[string]string
+
+	// contextRules: channel-conditional disambiguation rules.
+	// Evaluated in order when a name is ambiguous (multiple nameIndex matches).
+	// First matching rule wins. Falls through to global disambiguation if no match.
+	// e.g., [{When:{Channel:"01_edie"}, Resolve:{"영훈":"slack://user/U0AD537AMKJ"}}]
+	contextRules []ContextRuleConfig
 }
 
 // NewEntityResolver creates an empty resolver.
@@ -56,6 +71,95 @@ func NewEntityResolver() *EntityResolver {
 		normalizer:    NewKoreanNameNormalizer(),
 		fuzzy:         NewFuzzyMatcher(),
 	}
+}
+
+// ApplyConfig applies resolver configuration from YAML.
+// This is called after NewEntityResolver and before RegisterStructuredPerson,
+// so that manual aliases, blocklist, and type overrides are in place first.
+func (r *EntityResolver) ApplyConfig(cfg ResolverConfig) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	// Blocklist
+	r.blocklist = make(map[string]bool)
+	for _, name := range cfg.Blocklist {
+		r.blocklist[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+
+	// Disambiguation
+	r.disambiguation = make(map[string]string)
+	for name, uri := range cfg.Disambiguation {
+		r.disambiguation[strings.ToLower(strings.TrimSpace(name))] = uri
+	}
+
+	// Context rules
+	r.contextRules = cfg.ContextRules
+
+	// Type overrides
+	for name, entityType := range cfg.TypeOverrides {
+		r.typeOverrides[strings.ToLower(strings.TrimSpace(name))] = entityType
+	}
+
+	// Extra honorifics
+	if len(cfg.ExtraHonorifics) > 0 && r.normalizer != nil {
+		r.normalizer.AddHonorifics(cfg.ExtraHonorifics)
+	}
+
+	// Extra surnames
+	if len(cfg.ExtraSurnames) > 0 && r.normalizer != nil {
+		r.normalizer.AddSurnames(cfg.ExtraSurnames)
+	}
+
+	// Fuzzy threshold
+	if cfg.FuzzyThreshold > 0 && r.fuzzy != nil {
+		r.fuzzy.MinSimilarity = cfg.FuzzyThreshold
+	}
+
+	// Disable fuzzy
+	if cfg.DisableFuzzy {
+		r.fuzzy = nil
+	}
+
+	// Manual aliases — register into nameIndex + uriIndex
+	// These map a name directly to a source_uri, bypassing all tiers.
+	// The source_uri must already be in uriIndex (registered via RegisterStructuredPerson),
+	// OR we create a synthetic entry.
+	for name, uri := range cfg.Aliases {
+		nameKey := strings.ToLower(strings.TrimSpace(name))
+		r.nameIndex[nameKey] = appendUnique(r.nameIndex[nameKey], uri)
+		// If uri not in uriIndex yet, we'll resolve it later when the
+		// structured person is registered. For now, just ensure nameIndex has it.
+	}
+
+	log.Printf("[resolver] Applied config: %d aliases, %d disambiguation, %d context_rules, %d blocklist, %d type overrides, %d extra honorifics, %d extra surnames, fuzzy=%v threshold=%.2f",
+		len(cfg.Aliases), len(cfg.Disambiguation), len(cfg.ContextRules),
+		len(cfg.Blocklist), len(cfg.TypeOverrides), len(cfg.ExtraHonorifics), len(cfg.ExtraSurnames),
+		!cfg.DisableFuzzy, cfg.FuzzyThreshold)
+}
+
+// ResolverConfig is the resolver-specific config (subset of config.ResolverCfg).
+// Defined here to avoid import cycle.
+type ResolverConfig struct {
+	Aliases         map[string]string
+	Disambiguation  map[string]string
+	Blocklist       []string
+	TypeOverrides   map[string]string
+	ExtraHonorifics []string
+	ExtraSurnames   []string
+	FuzzyThreshold  float64
+	DisableFuzzy    bool
+	ContextRules    []ContextRuleConfig
+}
+
+// ContextRuleConfig is the ingest-layer representation of a context rule.
+type ContextRuleConfig struct {
+	When    ContextConditionConfig
+	Resolve map[string]string
+}
+
+// ContextConditionConfig is the ingest-layer condition.
+type ContextConditionConfig struct {
+	Channel string
 }
 
 // Normalizer returns the Korean name normalizer used by this resolver.
@@ -227,6 +331,14 @@ func (r *EntityResolver) ResolveWithContext(name string, ctx *ResolveContext) (c
 		return name, false, 0
 	}
 
+	// Blocklist check — drop immediately
+	r.mu.RLock()
+	if r.blocklist != nil && r.blocklist[strings.ToLower(strings.TrimSpace(name))] {
+		r.mu.RUnlock()
+		return name, false, 0
+	}
+	r.mu.RUnlock()
+
 	// Determine if this is a person entity — only persons get Tier 2/3
 	// (Korean normalization + fuzzy matching). Non-person entities (concepts,
 	// artifacts, organizations, etc.) should NOT be fuzzy-matched to person names.
@@ -282,18 +394,53 @@ func (r *EntityResolver) ResolveWithContext(name string, ctx *ResolveContext) (c
 				return canonical, true, 4
 			}
 		}
-		// Multiple matches — try source filtering
-		if len(uris) > 1 && ctx != nil && ctx.Source != "" {
-			// Filter URIs by source prefix
-			sourcePrefix := extractSourcePrefix(ctx.Source)
-			filtered := filterBySource(uris, sourcePrefix)
-			if len(filtered) == 1 {
-				if canonical, ok := r.uriIndex[filtered[0]]; ok {
-					r.mu.RUnlock()
-					return canonical, true, 4
+		// Multiple matches — try disambiguation config
+		if len(uris) > 1 {
+			// Tier 1.5a: Check context rules (channel-conditional)
+			if ctx != nil && ctx.ChannelName != "" && len(r.contextRules) > 0 {
+				for _, rule := range r.contextRules {
+					if rule.When.Channel != "" && strings.Contains(
+						strings.ToLower(ctx.ChannelName),
+						strings.ToLower(rule.When.Channel),
+					) {
+						if preferredURI, ok := rule.Resolve[name]; ok {
+							if canonical, ok := r.uriIndex[preferredURI]; ok {
+								r.mu.RUnlock()
+								return canonical, true, 4
+							}
+						}
+						// Also try lowercase key match
+						if preferredURI, ok := rule.Resolve[key]; ok {
+							if canonical, ok := r.uriIndex[preferredURI]; ok {
+								r.mu.RUnlock()
+								return canonical, true, 4
+							}
+						}
+					}
 				}
 			}
-			// Still ambiguous → don't merge, fall through to Tier 2/3
+
+			// Tier 1.5b: Check global disambiguation map
+			if r.disambiguation != nil {
+				if preferredURI, ok := r.disambiguation[key]; ok {
+					if canonical, ok := r.uriIndex[preferredURI]; ok {
+						r.mu.RUnlock()
+						return canonical, true, 4
+					}
+				}
+			}
+			// Try source filtering
+			if ctx != nil && ctx.Source != "" {
+				sourcePrefix := extractSourcePrefix(ctx.Source)
+				filtered := filterBySource(uris, sourcePrefix)
+				if len(filtered) == 1 {
+					if canonical, ok := r.uriIndex[filtered[0]]; ok {
+						r.mu.RUnlock()
+						return canonical, true, 4
+					}
+				}
+				// Still ambiguous → don't merge, fall through to Tier 2/3
+			}
 		}
 		// Ambiguous — don't auto-merge, but continue to lower tiers
 	}

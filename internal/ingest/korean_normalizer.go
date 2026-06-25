@@ -25,6 +25,27 @@ func NewKoreanNameNormalizer() *KoreanNameNormalizer {
 	return n
 }
 
+// AddHonorifics adds custom honorific suffixes to the built-in list.
+// These are merged with koreanHonorifics at runtime.
+func (n *KoreanNameNormalizer) AddHonorifics(suffixes []string) {
+	// We append to the package-level koreanHonorifics slice.
+	// This is safe because StripHonorifics iterates the slice each call.
+	for _, s := range suffixes {
+		if s != "" {
+			koreanHonorifics = append(koreanHonorifics, s)
+		}
+	}
+}
+
+// AddSurnames adds custom surnames beyond the built-in 280.
+func (n *KoreanNameNormalizer) AddSurnames(surnames []string) {
+	for _, s := range surnames {
+		if s != "" {
+			n.surnames[s] = true
+		}
+	}
+}
+
 // Normalize applies surname stripping + honorific stripping.
 // Returns the normalized name and whether any change was made.
 // Does NOT do jamo decomposition — use DecomposeJamo for that.

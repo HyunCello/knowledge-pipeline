@@ -18,6 +18,7 @@ type Config struct {
 	NER          NERCfg       `yaml:"ner"`
 	TemplatesDir string       `yaml:"templates_dir"`
 	Neo4j        Neo4jCfg     `yaml:"neo4j"`
+	Resolver     ResolverCfg  `yaml:"resolver"`
 }
 
 // Neo4jCfg configures the Neo4j connection (optional — when URI is set, the
@@ -52,6 +53,90 @@ type ServerCfg struct {
 type NERCfg struct {
 	GlinerURL string `yaml:"gliner_url"`
 	KiwiURL   string `yaml:"kiwi_url"`
+}
+
+// ResolverCfg configures the entity resolution pipeline.
+// This lets users and the system declaratively manage special cases:
+//   - Manual aliases (닉네임 → canonical person)
+//   - Ambiguous name disambiguation (영훈 → 천영훈 or 이영훈)
+//   - Blocklist (LLM garbage, Slack IDs, non-person entries)
+//   - Type overrides (bot packages → artifact)
+//   - Honorific suffixes (custom list, overrides built-in)
+//   - Extra surnames (beyond the built-in 280)
+type ResolverCfg struct {
+	// Manual aliases: maps a name/닉네임 to a source_uri.
+	// e.g. {"현첼로님": "slack://user/U081FQT6ZB5", "애용이": "slack://user/U0827J85M0A"}
+	// These are injected into nameIndex at startup, before any LLM extraction.
+	Aliases map[string]string `yaml:"aliases"`
+
+	// Disambiguation: resolves ambiguous names to a specific source_uri.
+	// When the resolver finds multiple matches for a name, it checks this map.
+	// e.g. {"영훈": "slack://user/U0827J85M0A"}  # 영훈 → 천영훈 (not 이영훈)
+	// If not specified, ambiguous names are left unresolved (safe default).
+	Disambiguation map[string]string `yaml:"disambiguation"`
+
+	// Blocklist: names that should NEVER be resolved or created as person nodes.
+	// LLM-extracted entities matching these are dropped entirely.
+	// e.g. ["UNLDWA60M", "pointer0616", "gpt형님"]
+	Blocklist []string `yaml:"blocklist"`
+
+	// Type overrides: forces an entity name to a specific type.
+	// e.g. {"alice4_main": "artifact", "Slackbot": "artifact"}
+	TypeOverrides map[string]string `yaml:"type_overrides"`
+
+	// Extra honorific suffixes to strip (merged with built-in list).
+	// e.g. ["사장님", "원장님"]
+	ExtraHonorifics []string `yaml:"extra_honorifics"`
+
+	// Extra surnames to recognize (merged with built-in 280 surnames).
+	// e.g. ["봉", "옥"]
+	ExtraSurnames []string `yaml:"extra_surnames"`
+
+	// Fuzzy matching threshold (0.0–1.0). Default 0.9.
+	// Lower = more permissive (more false positives), higher = stricter.
+	FuzzyThreshold float64 `yaml:"fuzzy_threshold"`
+
+	// Disable fuzzy matching entirely (Tier 3). Default false.
+	DisableFuzzy bool `yaml:"disable_fuzzy"`
+
+	// Context rules: channel-conditional disambiguation.
+	// When a name is ambiguous (multiple matches in nameIndex), the resolver
+	// checks these rules to pick the right person based on which channel
+	// the mention appeared in.
+	//
+	// Example:
+	//   context_rules:
+	//     - when:
+	//         channel: "01_edie"
+	//       resolve:
+	//         "영훈": "slack://user/U0AD537AMKJ"  # 에디팀 → 이영훈
+	//     - when:
+	//         channel: "02_software"
+	//       resolve:
+	//         "영훈": "slack://user/U0827J85M0A"  # SW3 → 천영훈
+	//
+	// Rules are evaluated in order. First match wins.
+	// If no rule matches, falls through to global disambiguation, then
+	// to the safe default (ambiguous → new node).
+	ContextRules []ContextRule `yaml:"context_rules"`
+}
+
+// ContextRule defines a channel-conditional disambiguation rule.
+type ContextRule struct {
+	// When specifies the condition. Currently only "channel" is supported.
+	// Channel matching is case-insensitive substring match.
+	When ContextCondition `yaml:"when"`
+
+	// Resolve maps ambiguous names to preferred source URIs.
+	// e.g., {"영훈": "slack://user/U0AD537AMKJ"}
+	Resolve map[string]string `yaml:"resolve"`
+}
+
+// ContextCondition defines when a context rule applies.
+type ContextCondition struct {
+	// Channel matches the chunk's channel name (case-insensitive substring).
+	// e.g., "01_edie" matches any channel containing "01_edie".
+	Channel string `yaml:"channel"`
 }
 
 // Default workspace paths
@@ -113,6 +198,30 @@ func Load(path string) (*Config, error) {
 			if cfg.TemplatesDir != "" {
 				cfg.TemplatesDir = expandHome(cfg.TemplatesDir)
 			}
+		}
+	}
+
+	// Load resolver config from config/resolver.yaml (committed).
+	// This is the canonical location for entity resolution special cases.
+	// workspace/config.yaml's resolver section (if any) is overridden by this.
+	resolverPath := expandHome("~/.hermes/plugins/hyuncello_kg/config/resolver.yaml")
+	if data, err := os.ReadFile(resolverPath); err == nil {
+		resolverOnly := &Config{}
+		if err := yaml.Unmarshal(data, resolverOnly); err == nil {
+			// Only overlay the resolver section
+			cfg.Resolver = resolverOnly.Resolver
+		}
+	}
+
+	// Load local override (gitignored, user-specific).
+	// The local file overlays the base config — any keys present in local
+	// override the base. This lets users keep their personal resolver rules
+	// without touching the committed config.
+	localPath := expandHome("~/.hermes/plugins/hyuncello_kg/config/resolver.local.yaml")
+	if data, err := os.ReadFile(localPath); err == nil {
+		localCfg := &Config{}
+		if err := yaml.Unmarshal(data, localCfg); err == nil {
+			overlayResolverConfig(&cfg.Resolver, &localCfg.Resolver)
 		}
 	}
 
@@ -183,6 +292,85 @@ func expandHome(path string) string {
 		return home + path[1:]
 	}
 	return path
+}
+
+// overlayResolverConfig merges local resolver config over base.
+// Non-empty values in local override base. Maps and slices are merged
+// (local entries added to base, local keys override on conflict).
+func overlayResolverConfig(base, local *ResolverCfg) {
+	if local == nil {
+		return
+	}
+	// Aliases: merge (local overrides on key conflict)
+	for k, v := range local.Aliases {
+		if base.Aliases == nil {
+			base.Aliases = make(map[string]string)
+		}
+		base.Aliases[k] = v
+	}
+	// Disambiguation: merge
+	for k, v := range local.Disambiguation {
+		if base.Disambiguation == nil {
+			base.Disambiguation = make(map[string]string)
+		}
+		base.Disambiguation[k] = v
+	}
+	// Blocklist: append (dedup)
+	for _, name := range local.Blocklist {
+		found := false
+		for _, existing := range base.Blocklist {
+			if existing == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			base.Blocklist = append(base.Blocklist, name)
+		}
+	}
+	// TypeOverrides: merge
+	for k, v := range local.TypeOverrides {
+		if base.TypeOverrides == nil {
+			base.TypeOverrides = make(map[string]string)
+		}
+		base.TypeOverrides[k] = v
+	}
+	// ExtraHonorifics: append (dedup)
+	for _, h := range local.ExtraHonorifics {
+		found := false
+		for _, existing := range base.ExtraHonorifics {
+			if existing == h {
+				found = true
+				break
+			}
+		}
+		if !found {
+			base.ExtraHonorifics = append(base.ExtraHonorifics, h)
+		}
+	}
+	// ExtraSurnames: append (dedup)
+	for _, s := range local.ExtraSurnames {
+		found := false
+		for _, existing := range base.ExtraSurnames {
+			if existing == s {
+				found = true
+				break
+			}
+		}
+		if !found {
+			base.ExtraSurnames = append(base.ExtraSurnames, s)
+		}
+	}
+	// FuzzyThreshold: local overrides if > 0
+	if local.FuzzyThreshold > 0 {
+		base.FuzzyThreshold = local.FuzzyThreshold
+	}
+	// DisableFuzzy: local overrides if true
+	if local.DisableFuzzy {
+		base.DisableFuzzy = true
+	}
+	// ContextRules: append (local rules take priority by order)
+	base.ContextRules = append(base.ContextRules, local.ContextRules...)
 }
 
 

@@ -1,0 +1,110 @@
+# Entity Resolution Configuration
+#
+# 이 파일은 KG entity resolver의 특수 케이스를 관리한다.
+# 시스템(Nick)과 사용자(유현) 모두 수정 가능.
+# 변경 후 재ingest 시 적용됨.
+#
+# 구조:
+#   aliases:          수동 별명 → source_uri 매핑 (닉네임, 애칭 등)
+#   disambiguation:   동명이인 해결 (ambiguous name → preferred source_uri)
+#   context_rules:    채널 컨텍스트 기반 조건부 분기 (channel → person)
+#   blocklist:        person 노드 생성 금지 (LLM garbage, Slack ID, 비사람)
+#   type_overrides:   엔티티 타입 강제 지정 (bot → artifact 등)
+#   extra_honorifics: 추가 호칭 접미사 (built-in 11개 외)
+#   extra_surnames:   추가 성씨 (built-in 280개 외)
+#   fuzzy_threshold:  fuzzy matching 임계값 (0.0~1.0, default 0.9)
+#   disable_fuzzy:    fuzzy matching 완전 비활성화 (default false)
+#
+# 우선순위 (ambiguous name 해결):
+#   1. context_rules (channel-conditional) — 채널별 분기
+#   2. disambiguation (global)              — 전역 기본값
+#   3. source filtering                     — 같은 source의 URI만 필터
+#   4. safe default                         — 새 노드 생성 (잘못된 머지 방지)
+#
+# 로컬 오버라이드:
+#   config/resolver.local.yaml (gitignored)에 개인 설정을 추가할 수 있다.
+#   base config 위에 overlay merge됨. local이 우선.
+
+resolver:
+  # ─── 수동 별명 ───
+  # structured person에 등록되지 않은 닉네임/애칭을 source_uri에 매핑.
+  # Tier 1 (nameIndex exact match)에서 즉시 해결.
+  aliases:
+    "현첼로님": "slack://user/U081FQT6ZB5"   # 김유현의 닉네임
+    "애용이": "slack://user/U0827J85M0A"      # 천영훈의 display_name
+    "엄대표": "slack://user/U082A4BC57W"      # 엄윤설 (대표)
+    "건이쌤": "slack://user/U081V8UAZ35"      # 2gun2
+    "봉관씨": "slack://user/U08C9M00STW"      # bk
+
+  # ─── 동명이인 해결 (전역 기본값) ───
+  # nameIndex에 2개 이상의 URI가 매핑된 이름을 특정 URI로 강제 해결.
+  # 지정하지 않으면 ambiguous → 새 노드 생성 (안전 기본값).
+  # 주의: 잘못된 지정은 서로 다른 사람을 머지함. 확실할 때만 설정.
+  # 채널별 분기가 필요하면 context_rules 사용.
+  disambiguation:
+    # "영훈"은 천영훈(U0827J85M0A)과 이영훈(U0AD537AMKJ) 둘 다 매칭.
+    # 전역 기본값으로 천영훈 설정. 에디팀 채널은 context_rules로 오버라이드.
+    "영훈": "slack://user/U0827J85M0A"
+
+  # ─── 채널 컨텍스트 분기 ───
+  # 특정 채널에서 ambiguous name을 다른 사람으로 해결.
+  # channel 매칭은 case-insensitive substring match.
+  # rules는 순서대로 평가, first match wins.
+  # disambiguation(전역)보다 우선 적용됨.
+  context_rules:
+    - when:
+        channel: "01_edie"
+      resolve:
+        "영훈": "slack://user/U0AD537AMKJ"  # 에디팀 → 이영훈
+
+    - when:
+        channel: "80_법인차량"
+      resolve:
+        "영훈": "slack://user/U0AD537AMKJ"  # 법인차량 기안자 → 이영훈
+
+  # ─── 블랙리스트 ───
+  # LLM이 추출하더라도 person 노드로 생성하지 않을 이름.
+  # Slack ID, 이메일 계정명, 비사람 엔티티 등.
+  blocklist:
+    - "UNLDWA60M"        # Slack user ID (LLM이 ID를 이름으로 추출)
+    - "pointer0616"      # 이메일 계정명 (변우현의 이메일)
+    - "gpt형님"          # AI 봇 호칭
+    - "Slackbot"         # Slack 시스템 봇
+    - "관리자"            # 시스템 계정
+    - "Aeirobotadmin1"   # 관리자 봇
+
+  # ─── 타입 강제 지정 ───
+  # LLM이 person으로 분류하더라도 다른 타입으로 강제 변경.
+  # bot 패키지, 시스템 계정 등.
+  type_overrides:
+    "alice4": "artifact"
+    "alice5": "artifact"
+    "alice4_main": "artifact"
+    "alice_action_manager": "artifact"
+    "alice_gr00t": "artifact"
+    "alice_simulation": "artifact"
+    "heroehs_state_estimator": "artifact"
+    "alice_vision": "artifact"
+    "thor": "artifact"
+    "booster_t1": "artifact"
+    "unitree_g1": "artifact"
+
+  # ─── 추가 호칭 ───
+  # built-in 11개(선생님/팀장님/과장님/대표님/이형/대표/님/씨/쿤/샘/쌤) 외 추가.
+  # extra_honorifics:
+  #   - "사장님"
+  #   - "원장님"
+
+  # ─── 추가 성씨 ───
+  # built-in 280개 외 추가 성씨.
+  # extra_surnames:
+  #   - "봉"
+  #   - "옥"
+
+  # ─── Fuzzy matching ───
+  # threshold가 낮을수록 더 관대함 (false positive 증가).
+  # 0.9 = 매우 엄격, 0.85 = 약간 관대, 0.0 = 비활성화와 동일.
+  # fuzzy_threshold: 0.9
+  
+  # fuzzy matching 완전 비활성화. Tier 0~2(deterministic)만 사용.
+  # disable_fuzzy: false

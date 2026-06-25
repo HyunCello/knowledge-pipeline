@@ -237,75 +237,74 @@ type SearchStore interface {
 - **cloudflared 터널**: `kg-mcp.hyuncello.com` → `localhost:9100` 라우팅
   - 외부 에이전트가 `https://kg-mcp.hyuncello.com/mcp`로 접속 가능
 
-## Hermes Provider
+## Hermes Provider 연동
 
-`python/hermes/provider.py` — Go 바이너리를 subprocess로 래핑:
+```
+Hermes Agent 세션
+  │
+  ├─ on_turn_start → prefetch(query) → Go query subprocess
+  │                                        (비동기 스레드, 다음 턴에서 join)
+  │
+  ├─ tool_call → kg_search / kg_insert / kg_factcheck
+  │                 ↓ Go subprocess (alembic/query/insert/get-node/hop)
+  │
+  └─ on_turn_end → sync_turn(user, assistant)
+                    ↓ Go alembic subprocess
+                    ↓ LLM 추출 (엔티티+관계) → KG upsert (비동기 스레드)
+                    ↓ source="hermes" 마킹
+```
 
-- `kg_search` → `query --json --top-k`
-- `kg_insert` → `insert --json --type --source hermes`
-- `kg_factcheck` → `get-node --json` + `hop --json --top-k 10`
-- `prefetch` / `queue_prefetch` — 대화 시작 시 비동기 prefetch
-- `sync_turn` — 매 턴 종료 시 `alembic` 명령어 호출 → LLM 추출 → KG upsert (비동기)
-- `system_prompt_block` — stats → 시스템 프롬프트에 KG 로드 상태 주입
+- `sync_turn`: 매 턴 종료 시 대화 내용(user+assistant)에서 엔티티/관계 추출 → KG upsert
+- `prefetch`: 대화 시작 시 KG 검색 결과 비동기 prefetch
+- `kg_search`/`kg_insert`/`kg_factcheck`: Go 바이너리 subprocess 호출, 타임아웃 30초
 
-Python 3.10+ 호환 (`Optional[X]` 사용, `X | None` 불가).
+## MCP 서버 연동
 
----
+```
+[로컬 에이전트]                        [외부 에이전트]
+  ↓ stdio                                ↓ HTTPS
+hyuncello-kg mcp                       kg-mcp.hyuncello.com
+  ↓ stdin/stdout                          ↓ cloudflared 터널
+MCP 서버 (Go)                          localhost:9100/mcp
+  ↓                                       ↓
+  도구: get_context, search, get_node, hop,
+        create_node, create_edge, add_observation, stats
+        (8개, stdio/HTTP 공통)
+        group_id 네임스페이스 + temporal 필터 + context templates
+```
 
-## 개선 로드맵 (2026-06-24 업데이트)
+상세 설정은 [mcp-integration.md](mcp-integration.md) 참고.
 
-> P0~P7 전부 완료. Neo4j 마이그레이션 + LLM 추출 전환 이후 새 TODO.
+## Entity Resolution
 
-### 완료된 항목 (P0~P7)
+4-tier + 확장 resolver. 상세는 [entity-resolution.md](entity-resolution.md) 참고.
 
-| 단계 | 항목 | 상태 |
+- **Tier 0**: Source URI exact match (References) → level4
+- **Tier 1**: nameIndex exact match → level4
+- **Tier 1.5a**: Channel activity index (자동, 데이터 기반) → level4, pending review
+- **Tier 1.5b**: Context rules (YAML, 수동 fallback)
+- **Tier 1.5c**: Global disambiguation (YAML)
+- **Tier 2**: Korean normalization (성 떼기 + 호칭 stripping, person only) → level1
+- **Tier 3**: Fuzzy match (JaroWinkler, entropy-gated, person only) → level1
+- **Default**: 새 person 노드 (안전)
+
+### Decision Log
+
+자동 결정(channel activity)은 `pending`으로 기록 → 유저가 `review` CLI로 확인/확정/거부.
+
+```bash
+hyuncello-kg review list      # pending 목록
+hyuncello-kg review confirm <id>  # 확정
+hyuncello-kg review reject <id>   # 거부
+```
+
+### Resolver YAML 설정
+
+| 파일 | 역할 | 커밋 |
 |------|------|------|
-| P0 | 관계(엣지) 추출 — LLM 트리플 추출 → Node/Edge 동시 upsert | ✅ |
-| P1 | Multi-hop 검색 — 2-hop 그래프 순회 (`--depth 2`) | ✅ |
-| P2 | Community Detection + Reports — Louvain(Go 메모리) + LLM 리포트 | ✅ |
-| P3 | Reranker — LLM 기반 재평가 (`--rerank`) | ✅ |
-| P4 | 토큰 예산 관리 — tiktoken-go (`--max-tokens`) | ✅ |
-| P5 | Gleaning 루프 — 반복 추출 → 새 결과 머지 (`--gleaning`) | ✅ |
-| P6 | YAML 템플릿 시스템 — `templates/` 디렉토리 | ✅ |
-| P7 | MCP 서버 — mark3labs/mcp-go v0.55.0 (`mcp` 명령어) | ✅ |
+| `config/resolver.yaml` | 시스템 기본값 | ✅ |
+| `config/resolver.local.yaml` | 유저 오버라이드 | ❌ gitignored |
 
-### 추가 완료 (Neo4j 마이그레이션)
+## Ingest 성능
 
-- ✅ Neo4j 5 스토어 구현 (`neo4j_graph.go`, `neo4j_vector.go`, `neo4j_search.go`)
-- ✅ DuckDB → Neo4j 마이그레이션 도구 (`migrate` 명령어, ~30초, API 호출 0회)
-- ✅ Lucene Fulltext BM25 검색 (`entity_fts`, `chunk_fts`) — CONTAINS 풀스캔 대체
-- ✅ HNSW Vector 인덱스 (1024dim, cosine)
-- ✅ SearchStore 인터페이스 추상화 (DuckDB/Neo4j 양쪽 구현)
-- ✅ LLM 추출 전환 (3-Tier NER 제거 → GLM-5.2-Instant LightRAG 단일 패스)
-- ✅ RSS ingest 추가 (`rss_ingest.go`, `rss_client.go`, `rss_mapper.go`)
-
-### 추가 완료 (2026-06-24)
-
-- ✅ Hermes 대화 sync_turn ingest (alembic) — 매 턴 종료 시 대화 내용에서 엔티티+관계 추출 → KG upsert (`source="hermes"`, 노드 574/엣지 691)
-- ✅ MCP HTTP transport (Streamable HTTP) — `--transport http --addr :9100`, launchd 서비스 (`com.hyuncello.kg-mcp`), cloudflared 터널 (`kg-mcp.hyuncello.com`)
-- ✅ Neo4j bind mount 전환 — Docker named volume `neo4j-kg-data` → 로컬 폴더 `workspace/neo4j-data` (백업/검사/영속성/이식성 개선)
-- ✅ MCP 쓰기 도구 추가 — `create_node`, `create_edge`, `add_observation` (에이전트가 대화 중 새로운 지식을 KG에 추가)
-- ✅ MCP `get_context` 도구 추가 — 검색 + 1-hop 그래프 확장을 한 번에 수행 (Zep `get_user_context()` 패턴 참고)
-- ✅ group_id 네임스페이스 (T28) — 에이전트별 그래프 분리. `Node.GroupID`, `Neo4jGraphStore.GroupID`/`groupIDOrDefault()`, 모든 Cypher에 `AND e.group_id = $group_id` 필터, MCP 도구 8개 전부 `group_id` 파라미터 추가, `withGroupID()` 헬퍼. Graphiti group_id 패턴 차용
-- ✅ Temporal 기능 (T29) — valid_at/invalid_at 추적. `UpsertEdge`에서 기존 엣지 `valid_to` 무효화 후 새 엣지 MERGE, `Search1Hop`/`Search2Hop`/`GetNodeEdges`/`SearchNodesByKeywords2Hop`에 temporal 필터, MCP `search`/`hop`에 `include_historical` 파라미터. Graphiti bi-temporal 패턴 차용
-- ✅ Context Templates (T30) — `get_context` 도구에 `format` 파라미터 추가 (default/compact/json/detailed), 4개 포맷 함수 분리. Zep Context Templates 패턴 차용
-
-### 새 TODO
-
-- ⏳ Neo4j native fulltext 검증 (한국어 CJK analyzer 적용 검토)
-- ⏳ 하이브리드 단일 Cypher UNION (Go RRF → Cypher UNION으로 대체, ~500줄 → ~100줄)
-- ⏳ 배치 ingest 병렬화 (LLM 병렬 + Neo4j 동시 쓰기, GLM-5.2-Instant)
-- ⏳ 재수집 (GLM-5.2 + 한국어 프롬프트 + Linear/Notion 본문)
-- ⏳ RSS 실제 수집 (Engineering Blogs OPML + awesome-devblog YAML)
-- ⏳ JSON parse retry 로직 (GLM-5.2-Instant JSON 포맷 오류)
-- ⏳ Neo4j GDS 커뮤니티 감지 (현재 Go 메모리 Louvain → GDS로 대체)
-- ⏳ include_historical 파라미터 실제 동작 구현 (현재 파라미터만 받고 temporal 필터는 항상 적용, T40)
-- ⏳ group_id 기반 접근 제어 (에이전트별 권한 분리, T41)
-- ⏳ Zep 스타일 자동 Context Block 지능화 (최근 메시지 기반 자동 relevance detection, T40 이후)
-- ⏳ Episode 기반 provenance (모든 팩트의 출처 추적, Graphiti 패턴)
-
-### 유지 결정 (변경 안 함)
-
-- **Go 단일 바이너리**: 운영상 최대 강점
-- **RRF**: 이미 LightRAG `mix` 모드와 동급. 가중치 튜닝만 검토
-- **DuckDB fallback**: Neo4j 장애 시 자동 fallback, persistent + SQL 쿼리 가능
+48,862 메시지 전체 ingest: **30분** (이전 9시간 → 18배 개선). 상세는 [ingest-performance.md](ingest-performance.md) 참고.

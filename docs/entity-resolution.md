@@ -1,7 +1,8 @@
-# Entity Resolution 아키텍처 설계
+# Entity Resolution 아키텍처
 
-> **상태**: 설계 완료, 구현 전
+> **상태**: Phase 1 구현 완료, 6차 테스트 검증 (fragmentation 0, false positive 0)
 > **작성일**: 2026-06-25
+> **최종 수정**: 2026-06-25 (구현 결과 추가)
 > **조사 기반**: 21개 시스템 (Graphiti, Mem0, OpenCTI, Wikidata, Keycloak, Atlas, Letta, DBpedia Spotlight, BabelNet, DeepMatcher, Zingg, Dedupe, GraphRAG, Auth0, Okta, HL7 FHIR, Google KG, Snowflake, Databricks, Pinot, Hyper-Extract/OntoMem)
 
 ## 1. 문제 정의

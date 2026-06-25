@@ -2,7 +2,7 @@
 
 ## 완료 (요약)
 
-전체 완료 항목은 [architecture.md](architecture.md) 참고.
+전체 완료 항목은 [architecture/overview.md](architecture/overview.md) 참고.
 
 - ✅ Go 전면 재작성 (Python → Go 코어 + Python provider)
 - ✅ Neo4j 5 스토어 (DuckDB fallback 유지)

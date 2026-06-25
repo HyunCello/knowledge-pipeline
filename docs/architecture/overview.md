@@ -273,11 +273,11 @@ MCP 서버 (Go)                          localhost:9100/mcp
         group_id 네임스페이스 + temporal 필터 + context templates
 ```
 
-상세 설정은 [mcp-integration.md](mcp-integration.md) 참고.
+상세 설정은 [../integration/mcp.md](../integration/mcp.md) 참고.
 
 ## Entity Resolution
 
-4-tier + 확장 resolver. 상세는 [entity-resolution.md](entity-resolution.md) 참고.
+4-tier + 확장 resolver. 상세는 [../ingest/entity-resolution.md](../ingest/entity-resolution.md) 참고.
 
 - **Tier 0**: Source URI exact match (References) → level4
 - **Tier 1**: nameIndex exact match → level4
@@ -307,4 +307,4 @@ hyuncello-kg review reject <id>   # 거부
 
 ## Ingest 성능
 
-48,862 메시지 전체 ingest: **30분** (이전 9시간 → 18배 개선). 상세는 [ingest-performance.md](ingest-performance.md) 참고.
+48,862 메시지 전체 ingest: **30분** (이전 9시간 → 18배 개선). 상세는 [../ingest/performance.md](../ingest/performance.md) 참고.

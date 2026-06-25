@@ -101,6 +101,21 @@ func ingestSlack(ctx context.Context, channelIDs []string, dryRun bool, limit in
 			slack.SetResolverConfig(resolverCfg)
 		}
 
+		// Enable incremental mode if requested
+		if incremental {
+			effectiveDBPath := dbPath
+			if effectiveDBPath == "" {
+				effectiveDBPath = cfg.DBPath
+			}
+			gs, gsCleanup, err := storeinit.OpenGraphStoreOnly(cfg, effectiveDBPath)
+			if err != nil {
+				return fmt.Errorf("open graph store for watermark: %w", err)
+			}
+			defer gsCleanup()
+			ingester.SetIncremental(gs)
+			fmt.Printf("  incremental: %v\n", incremental)
+		}
+
 		result, err := ingester.IngestFromRaw(ctx, pipeline, &rawData)
 		if err != nil {
 			return fmt.Errorf("slack ingest from raw: %w", err)

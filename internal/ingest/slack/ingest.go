@@ -233,6 +233,8 @@ func (si *Ingester) FetchOnly(ctx context.Context) (*RawData, error) {
 
 // IngestFromRaw processes raw Slack data through the extraction pipeline.
 // No API calls — uses cached raw data.
+// If incremental mode is enabled (si.incremental + si.graphStore), only
+// messages newer than the stored watermark are processed.
 func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPipeline, rawData *RawData) (*IngestResult, error) {
 	result := &IngestResult{}
 
@@ -313,13 +315,28 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 		}
 		ch.Name = cm.ChannelName
 
+		// Incremental mode: filter messages newer than watermark
+		msgs := cm.Messages
+		if si.incremental && si.graphStore != nil {
+			wm, err := si.graphStore.GetWatermark("slack", cm.ChannelID)
+			if err == nil && wm != "" {
+				filtered := make([]Message, 0, len(msgs))
+				for _, msg := range msgs {
+					if msg.TS > wm {
+						filtered = append(filtered, msg)
+					}
+				}
+				msgs = filtered
+			}
+		}
+
 		// Channel node
 		channelNode := MapChannelToNode(ch)
 		structNodes = append(structNodes, channelNode)
 		channelNodeID := channelNode.NodeID
 
 		// User nodes
-		for _, msg := range cm.Messages {
+		for _, msg := range msgs {
 			userID := msg.User
 			if userID == "" || userNodesSeen[userID] {
 				continue
@@ -331,9 +348,9 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 		}
 
 		// Conversation windows
-		windows := buildConversationWindows(cm.Messages, cm.ChannelID)
+		windows := buildConversationWindows(msgs, cm.ChannelID)
 		totalConversations += len(windows)
-		totalMessages += len(cm.Messages)
+		totalMessages += len(msgs)
 
 		for winIdx, win := range windows {
 			convNode := MapConversationToNode(win, ch, cm.ChannelName, winIdx)
@@ -468,6 +485,25 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 			result.NodesUpserted += nerNodes
 			result.EdgesUpserted += nerEdges
 		}
+	}
+
+	// Update watermarks for incremental mode
+	if si.incremental && si.graphStore != nil {
+		for _, cm := range rawData.ChannelMsgs {
+			// Find the latest message TS in this channel
+			latestTS := ""
+			for _, msg := range cm.Messages {
+				if msg.TS > latestTS {
+					latestTS = msg.TS
+				}
+			}
+			if latestTS != "" {
+				if err := si.graphStore.SetWatermark("slack", cm.ChannelID, latestTS); err != nil {
+					log.Printf("[slack] Warning: could not set watermark for %s: %v", cm.ChannelID, err)
+				}
+			}
+		}
+		log.Printf("[slack] Incremental: watermarks updated for %d channels", len(rawData.ChannelMsgs))
 	}
 
 	// Flush decision log after chunk processing

@@ -28,6 +28,7 @@ DuckDB-native storage, and LLM-powered entity extraction.`,
 		cli.NewIngestCmd(),
 		cli.NewAlembicCmd(),
 		cli.NewCommunityCmd(),
+		cli.NewReviewCmd(),
 		mcpserver.NewMCPCmd(),
 		cli.NewMigrateCmd(),
 	)

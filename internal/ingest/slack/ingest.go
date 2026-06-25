@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -270,6 +272,14 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 	resolver.SetChannelActivity(activityIdx)
 	log.Printf("[slack] Channel activity index: %s", activityIdx.Stats())
 
+	// Initialize decision log for user review of auto-made disambiguation decisions.
+	// Stored in workspace/review/decisions.json (gitignored).
+	workspaceDir := filepath.Join(os.Getenv("HOME"), ".hermes/plugins/hyuncello_kg/workspace")
+	decisionLogPath := filepath.Join(workspaceDir, "review", "decisions.json")
+	decisionLog := ingest.NewDecisionLog(decisionLogPath)
+	resolver.SetDecisionLog(decisionLog)
+	log.Printf("[slack] Decision log: %s", decisionLog.Stats())
+
 	// Inject resolver into the pipeline's NER adapter if applicable
 	if pipeline != nil && pipeline.NER != nil {
 		if adapter, ok := pipeline.NER.(*ingest.HybridEntityRelationAdapter); ok {
@@ -443,7 +453,6 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 	result.NodesUpserted = nodesUpserted
 	result.EdgesUpserted = edgesUpserted
 	log.Printf("[slack] IngestFromRaw: upserted %d structured nodes, %d edges", nodesUpserted, edgesUpserted)
-
 	// Chunk → VDB + NER/LLM pipeline
 	if len(sourceDocs) > 0 && pipeline.Chunk != nil {
 		chunks, err := pipeline.Chunk.Chunk(ctx, "slack", sourceDocs)
@@ -459,6 +468,14 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 			result.NodesUpserted += nerNodes
 			result.EdgesUpserted += nerEdges
 		}
+	}
+
+	// Flush decision log after chunk processing
+	if decisionLog != nil {
+		if err := decisionLog.Flush(); err != nil {
+			log.Printf("[slack] Decision log flush: %v", err)
+		}
+		log.Printf("[slack] Decision log after ingest: %s", decisionLog.Stats())
 	}
 
 	return result, nil

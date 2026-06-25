@@ -6,6 +6,9 @@ workspace/
 # Local resolver overrides (user-specific, not committed)
 config/resolver.local.yaml
 
+# Decision log (auto-generated, user-reviewed)
+workspace/review/
+
 # Python
 __pycache__/
 *.py[cod]

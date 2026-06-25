@@ -65,6 +65,11 @@ type EntityResolver struct {
 	// 천영훈 has been active in channel "02_software", resolve to 천영훈.
 	// This is the primary disambiguation mechanism — contextRules (YAML) is fallback.
 	channelActivity *ChannelActivityIndex
+
+	// decisionLog: records auto-made disambiguation decisions for user review.
+	// Pending decisions need user confirmation. Confirmed decisions are cached
+	// and applied directly. Rejected decisions cause fallback to new node.
+	decisionLog *DecisionLog
 }
 
 // NewEntityResolver creates an empty resolver.
@@ -182,6 +187,14 @@ func (r *EntityResolver) SetChannelActivity(idx *ChannelActivityIndex) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.channelActivity = idx
+}
+
+// SetDecisionLog sets the decision log for recording auto-made disambiguation
+// decisions that need user review.
+func (r *EntityResolver) SetDecisionLog(dl *DecisionLog) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.decisionLog = dl
 }
 
 // RegisterAlias maps an alias string to a canonical node ID.
@@ -412,6 +425,26 @@ func (r *EntityResolver) ResolveWithContext(name string, ctx *ResolveContext) (c
 		}
 		// Multiple matches — try disambiguation
 		if len(uris) > 1 {
+			channelName := ""
+			if ctx != nil {
+				channelName = ctx.ChannelName
+			}
+
+			// Check decision log first: rejected decisions skip, confirmed use cache
+			if r.decisionLog != nil && channelName != "" {
+				if r.decisionLog.IsRejected(name, channelName) {
+					// User rejected this auto-decision — skip, fall through to safe default
+					r.mu.RUnlock()
+					return name, false, 0
+				}
+				if confirmedURI, ok := r.decisionLog.GetConfirmed(name, channelName); ok {
+					if canonical, ok := r.uriIndex[confirmedURI]; ok {
+						r.mu.RUnlock()
+						return canonical, true, 4
+					}
+				}
+			}
+
 			// Tier 1.5a: Data-driven disambiguation via channel activity.
 			// If we know which users have been active in this channel,
 			// filter candidates to only those active here.
@@ -419,6 +452,10 @@ func (r *EntityResolver) ResolveWithContext(name string, ctx *ResolveContext) (c
 				filtered := r.channelActivity.FilterCandidatesByChannel(ctx.ChannelName, uris)
 				if len(filtered) == 1 {
 					if canonical, ok := r.uriIndex[filtered[0]]; ok {
+						// Record as pending decision for user review
+						if r.decisionLog != nil && channelName != "" {
+							r.decisionLog.RecordDecision(name, channelName, uris, filtered[0], "channel_activity")
+						}
 						r.mu.RUnlock()
 						return canonical, true, 4
 					}
@@ -436,6 +473,7 @@ func (r *EntityResolver) ResolveWithContext(name string, ctx *ResolveContext) (c
 					) {
 						if preferredURI, ok := rule.Resolve[name]; ok {
 							if canonical, ok := r.uriIndex[preferredURI]; ok {
+								// Manual rule — user explicitly set this, no review needed
 								r.mu.RUnlock()
 								return canonical, true, 4
 							}
@@ -451,6 +489,7 @@ func (r *EntityResolver) ResolveWithContext(name string, ctx *ResolveContext) (c
 			}
 
 			// Tier 1.5c: Global disambiguation map
+			// User explicitly set this in YAML — no review needed
 			if r.disambiguation != nil {
 				if preferredURI, ok := r.disambiguation[key]; ok {
 					if canonical, ok := r.uriIndex[preferredURI]; ok {
@@ -465,6 +504,7 @@ func (r *EntityResolver) ResolveWithContext(name string, ctx *ResolveContext) (c
 				filtered := filterBySource(uris, sourcePrefix)
 				if len(filtered) == 1 {
 					if canonical, ok := r.uriIndex[filtered[0]]; ok {
+						// Source filtering is deterministic — no review needed
 						r.mu.RUnlock()
 						return canonical, true, 4
 					}

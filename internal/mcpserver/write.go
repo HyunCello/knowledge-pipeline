@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/hyuncello/kg/internal/model"
@@ -197,6 +198,7 @@ func registerCreateChunkTool(s *server.MCPServer, vs store.VectorStore) {
 			SourceURI: sourceURI,
 			Content:   content,
 			DocID:     groupID,
+			CreatedAt: time.Now().Unix(),
 		}
 
 		// UpsertWithHash handles embedding internally

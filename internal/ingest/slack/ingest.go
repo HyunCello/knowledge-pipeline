@@ -33,8 +33,7 @@ type IngestResult struct {
 // channelResult holds the output of processing a single channel.
 type channelResult struct {
 	channelNode model.Node
-	convNodes   []model.Node
-	convEdges   []model.Edge
+	directEdges []model.Edge // person→channel, person→person edges (no conversation nodes)
 	sourceDocs  []chunk.SourceDoc
 	userNodes   []model.Node
 	msgCount    int
@@ -353,12 +352,13 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 		totalMessages += len(msgs)
 
 		for winIdx, win := range windows {
-			convNode := MapConversationToNode(win, ch, cm.ChannelName, winIdx)
-			structNodes = append(structNodes, convNode)
-			convEdges := BuildConversationEdges(win, ch, channelNodeID, userCache)
-			structEdges = append(structEdges, convEdges...)
+			_ = winIdx // windowIndex no longer needed without conversation nodes
 
-			// Build source doc — replace <@U...> mentions with @name
+			// Direct edges: person→channel (spoke_in), person→person (mentioned)
+			directEdges := BuildDirectEdges(win, ch, channelNodeID, userCache)
+			structEdges = append(structEdges, directEdges...)
+
+			// Build source doc for this conversation window → VDB + NER pipeline
 			var sb strings.Builder
 			sb.WriteString(fmt.Sprintf("[채널: %s] ", cm.ChannelName))
 			for i, msg := range win {
@@ -383,7 +383,6 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 			sourceURI := fmt.Sprintf("slack://conversation/%s/%s", cm.ChannelID, win[0].TS)
 
 			// Build references: author name → source_uri for Tier 0 resolution
-			// Include: full name, normalized name (성 떼기), display name, Slack username
 			refs := map[string]string{}
 			for _, msg := range win {
 				if msg.User == "" {
@@ -420,7 +419,6 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 					refs[user.Name] = uri
 				}
 				// Normalized form (성 떼기): "천영훈" → "영훈"
-				// This enables Tier 0 to resolve "영훈" when the chunk author is 천영훈
 				if user.RealName != "" && resolver != nil {
 					normalized, changed := resolver.Normalizer().Normalize(user.RealName)
 					if changed && normalized != user.RealName && normalized != "" {
@@ -430,8 +428,10 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 			}
 			refsJSON, _ := json.Marshal(refs)
 
+			// Use a deterministic ID for the source doc (no conversation node, but chunk needs an ID)
+			docID := fmt.Sprintf("slack:conversation:%s:%s", cm.ChannelID, win[0].TS)
 			sourceDocs = append(sourceDocs, chunk.SourceDoc{
-				ID:        convNode.NodeID,
+				ID:        docID,
 				Content:   sb.String(),
 				Timestamp: win[0].TS,
 				Meta: map[string]string{
@@ -444,7 +444,7 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 	}
 
 	result.MessagesFetched = totalMessages
-	log.Printf("[slack] IngestFromRaw: %d messages → %d conversations, %d structured nodes, %d edges, %d source docs",
+	log.Printf("[slack] IngestFromRaw: %d messages → %d windows, %d structured nodes, %d edges, %d source docs",
 		totalMessages, totalConversations, len(structNodes), len(structEdges), len(sourceDocs))
 
 	// Apply limit to sourceDocs (controls how many chunks go through LLM extraction)
@@ -605,9 +605,8 @@ func (si *Ingester) Ingest(ctx context.Context, pipeline *ingest.IngestPipeline)
 			}
 		}
 
-		// Conversation nodes + edges
-		structNodes = append(structNodes, cr.convNodes...)
-		structEdges = append(structEdges, cr.convEdges...)
+		// Direct edges (person→channel, person→person)
+		structEdges = append(structEdges, cr.directEdges...)
 		sourceDocs = append(sourceDocs, cr.sourceDocs...)
 
 		totalMessages += cr.msgCount
@@ -616,7 +615,7 @@ func (si *Ingester) Ingest(ctx context.Context, pipeline *ingest.IngestPipeline)
 	}
 
 	result.MessagesFetched = totalMessages
-	log.Printf("[slack] %d messages → %d conversation windows, %d structured nodes, %d edges, %d source docs",
+	log.Printf("[slack] %d messages → %d windows, %d structured nodes, %d edges, %d source docs",
 		totalMessages, totalConversations, len(structNodes), len(structEdges), len(sourceDocs))
 
 	// 5. Dry-run check
@@ -959,13 +958,11 @@ func (si *Ingester) processChannel(ctx context.Context, ch Channel, userCache ma
 	cr.convCount = len(windows)
 
 	for winIdx, win := range windows {
-		// Conversation node
-		convNode := MapConversationToNode(win, ch, channelName, winIdx)
-		cr.convNodes = append(cr.convNodes, convNode)
+		_ = winIdx
 
-		// Conversation edges (posted_in, authored_by, mentions)
-		convEdges := BuildConversationEdges(win, ch, channelNodeID, userCache)
-		cr.convEdges = append(cr.convEdges, convEdges...)
+		// Direct edges: person→channel (spoke_in), person→person (mentioned)
+		directEdges := BuildDirectEdges(win, ch, channelNodeID, userCache)
+		cr.directEdges = append(cr.directEdges, directEdges...)
 
 		// Build source doc for this conversation window → VDB + NER pipeline
 		var sb strings.Builder
@@ -988,8 +985,9 @@ func (si *Ingester) processChannel(ctx context.Context, ch Channel, userCache ma
 		}
 
 		sourceURI := fmt.Sprintf("slack://conversation/%s/%s", ch.ID, win[0].TS)
+		docID := fmt.Sprintf("slack:conversation:%s:%s", ch.ID, win[0].TS)
 		cr.sourceDocs = append(cr.sourceDocs, chunk.SourceDoc{
-			ID:        convNode.NodeID,
+			ID:        docID,
 			Content:   sb.String(),
 			Timestamp: win[0].TS,
 			Meta: map[string]string{

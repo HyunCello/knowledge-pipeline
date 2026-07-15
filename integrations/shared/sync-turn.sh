@@ -61,9 +61,8 @@ if [[ -z "$CONVERSATION" ]]; then
   exit 0
 fi
 
-# create_node로 저장
-NODE_NAME=$(echo "$CONVERSATION" | head -c 200)
-"$MCP_CLIENT" tools/call "{\"name\":\"create_node\",\"arguments\":{\"name\":$(echo "$NODE_NAME" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read().strip()))'),\"type\":\"conversation\",\"source\":\"$(echo \"$GROUP_ID\")\",\"group_id\":\"$GROUP_ID\"}}" >/dev/null 2>&1
+# create_chunk로 저장 (3-tier pipeline: pending → queued → processed)
+"$MCP_CLIENT" tools/call "{\"name\":\"create_chunk\",\"arguments\":{\"content\":$(echo "$CONVERSATION" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read().strip()))'),\"source\":\"$GROUP_ID\",\"group_id\":\"$GROUP_ID\"}}" >/dev/null 2>&1
 
 # 정상 종료 허용
 echo '{}'

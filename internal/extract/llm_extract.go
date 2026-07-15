@@ -25,7 +25,7 @@ func NewLLMExtractor(apiBase, model, apiKey string) *LLMExtractor {
 		apiBase:    apiBase,
 		model:      model,
 		apiKey:     apiKey,
-		httpClient: &http.Client{Timeout: 60 * time.Second},
+		httpClient: &http.Client{Timeout: 30 * time.Second},
 	}
 }
 
@@ -93,8 +93,16 @@ func (e *LLMExtractor) Extract(text string) (*ExtractResult, error) {
 	}, nil
 }
 
+// llmMaxRetries is the maximum number of retry attempts for transient failures.
+const llmMaxRetries = 3
+
+// llmMaxTokens is the max output tokens for LLM responses.
+// Entity+relation JSON from long chunks can exceed 1024; 2048 gives headroom.
+const llmMaxTokens = 2048
+
 // callLLM posts a prompt to the LLM chat-completions endpoint and returns
 // the assistant message content. It uses temperature 0.1.
+// Retries on 429/500/502/503 with exponential backoff (1s, 2s, 4s).
 func (e *LLMExtractor) callLLM(prompt string) (string, error) {
 	reqBody := map[string]any{
 		"model": e.model,
@@ -103,13 +111,37 @@ func (e *LLMExtractor) callLLM(prompt string) (string, error) {
 			{"role": "user", "content": prompt},
 		},
 		"temperature": 0.1,
-		"max_tokens":  1024,
+		"max_tokens":  llmMaxTokens,
 	}
 	reqJSON, _ := json.Marshal(reqBody)
 
+	var lastErr error
+	for attempt := 0; attempt <= llmMaxRetries; attempt++ {
+		if attempt > 0 {
+			backoff := time.Duration(1<<uint(attempt-1)) * time.Second // 1s, 2s, 4s
+			log.Printf("[llm] retrying in %v (attempt %d/%d)", backoff, attempt, llmMaxRetries)
+			time.Sleep(backoff)
+		}
+
+		content, retryable, err := e.doLLMRequest(reqJSON)
+		if err == nil {
+			return content, nil
+		}
+		lastErr = err
+		if !retryable {
+			return "", err // non-retryable (e.g. 400, 401)
+		}
+		log.Printf("[llm] attempt %d failed: %v", attempt+1, err)
+	}
+	return "", fmt.Errorf("LLM API failed after %d retries: %w", llmMaxRetries, lastErr)
+}
+
+// doLLMRequest performs a single LLM API call.
+// Returns (content, retryable, error). retryable=true for 429/500/502/503 and network errors.
+func (e *LLMExtractor) doLLMRequest(reqJSON []byte) (string, bool, error) {
 	req, err := http.NewRequest("POST", e.apiBase+"/chat/completions", bytes.NewReader(reqJSON))
 	if err != nil {
-		return "", fmt.Errorf("LLM request creation: %w", err)
+		return "", false, fmt.Errorf("LLM request creation: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "hyuncello-kg/0.1.0")
@@ -119,29 +151,44 @@ func (e *LLMExtractor) callLLM(prompt string) (string, error) {
 
 	resp, err := e.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("LLM API call: %w", err)
+		return "", true, fmt.Errorf("LLM API call: %w", err) // network errors are retryable
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("LLM API status %d: %s", resp.StatusCode, string(body[:200]))
+		bodyStr := string(body)
+		if len(bodyStr) > 200 {
+			bodyStr = bodyStr[:200]
+		}
+		retryable := resp.StatusCode == 429 || resp.StatusCode >= 500
+		return "", retryable, fmt.Errorf("LLM API status %d: %s", resp.StatusCode, bodyStr)
 	}
 
 	var respData struct {
 		Choices []struct {
 			Message struct {
-				Content string `json:"content"`
+				Content   string `json:"content"`
+				FinishReason string `json:"finish_reason"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&respData); err != nil {
-		return "", fmt.Errorf("LLM response decode: %w", err)
+		return "", true, fmt.Errorf("LLM response decode: %w", err)
 	}
 	if len(respData.Choices) == 0 {
-		return "", nil
+		return "", false, nil
 	}
-	return respData.Choices[0].Message.Content, nil
+
+	content := respData.Choices[0].Message.Content
+	finishReason := respData.Choices[0].Message.FinishReason
+
+	// Detect truncated response — finish_reason "length" means max_tokens was hit
+	if finishReason == "length" {
+		log.Printf("[llm] warning: response truncated (finish_reason=length, %d chars) — JSON may be incomplete", len(content))
+	}
+
+	return content, false, nil
 }
 
 // ExtractEntitiesAndRelations performs single-pass entity+relation extraction
@@ -213,6 +260,32 @@ Note: Robot software (alice4_main, alice_vision, heroehs_state_estimator) = arti
 2. Write descriptions in the SAME LANGUAGE as the input text.
 3. "subject" and "object" in relations must match entity names exactly.
 4. No duplicate entities or relations.
+5. **Do NOT extract common nouns, generic verbs, or everyday words as entities.**
+   Skip: 측정, 파이프라인, 아이디어, 추론, 저장, 마인드, 가입, 등록, 주의, 로그인, 계정,
+   선택, 참고, 부탁, 기반, 인간, 인식, 적용, 처리, 메뉴, 장애물, 시리얼, 계약서, 세금계산서.
+   Skip: URL fragments (software, amp, mailto, fsSL, sh, sudo, pwd, gt, tailnet, datagen, vla).
+   Skip: shell commands, code snippets, random hex strings.
+   If a word is a common noun or generic term, do NOT include it as an entity.
+6. **Relation types MUST be from this list only** (use the closest match):
+   authored_by, posted_in, mentions, uses, includes, belongs_to, related_to,
+   part_of, requests, participates_in, asks_about, involves, works_on,
+   is_type_of, used_for, used_in, requires, performs, develops, manufactures,
+   supports, provides, enables, depends_on, connects_to, runs_on, hosts,
+   shares, describes, evaluates, implements, installs, deploys, integrates,
+   produces, manages, controls, causes, affects, improves, replaces,
+   announces, schedules, plans, resolves, creates, modifies, updates,
+   reports, measures, analyzes, compares, configures, generates, processes,
+   monitors, repairs, purchases, ships, assembles, equips, assigns,
+   responsible_for, based_on, located_in, targets, features, operates,
+   covers, leads, owns, sells, suggests, recommends, demonstrates,
+   documents, addresses, represents, handles, adjusts, conducts,
+   eliminates, corrects, excludes, adopts, prepares, reworks, renames,
+   removes, adds, imports, exports, designates, subscribes_to, same_as,
+   has_feature, has_property, has_spec, has_issue, alternative_to,
+   tested_on, tested_with, tested_in, mounted_on, attached_to,
+   manufactured_by, developed_by, used_by, used_at, used_with,
+   requests_purchase, requests_purchase_of, compared_to, scheduled_on
+   If none fit, use "related_to". Do NOT invent new relation types.
 
 ## Input Text
 %s
@@ -271,6 +344,7 @@ func parseEntityRelationResponse(content string) ([]Entity, []Relation) {
 	}
 
 	// Post-filter: remove non-person entities that slipped through
+	// Also drop noise entity types entirely (foreign_word, common_noun)
 	resp.Entities = filterNonPersons(resp.Entities)
 
 	return resp.Entities, resp.Relations
@@ -279,8 +353,8 @@ func parseEntityRelationResponse(content string) ([]Entity, []Relation) {
 // filterNonPersons removes entities that are classified as "person" but are
 // actually honorifics, collective terms, role-only references, or system artifacts.
 // Also filters noise entities (common nouns, URL fragments, shell commands).
-// This is a safety net — the LLM prompt already instructs against these, but
-// LLMs don't always comply.
+// Also drops foreign_word and common_noun entity types entirely — these are
+// almost always noise from the LLM over-extracting.
 func filterNonPersons(entities []Entity) []Entity {
 	// Korean honorifics/titles that are NOT person names
 	honorifics := map[string]bool{
@@ -288,7 +362,8 @@ func filterNonPersons(entities []Entity) []Entity {
 		"주무관": true, "팀장님": true, "부장님": true, "사장님": true,
 		"과장님": true, "차장님": true, "이사님": true, "원장님": true,
 		"대표자": true, "대표님들": true, "박사님": true, "기사님": true,
-		"교수님대표님": true, "택배기사님": true,
+		"교수님대표님": true, "택배기사님": true, "주임님": true,
+		"CTO님": true, "손님": true,
 	}
 	// Collective/demonstrative terms
 	collective := map[string]bool{
@@ -297,30 +372,29 @@ func filterNonPersons(entities []Entity) []Entity {
 		"황족제어님들": true, "선생님들": true, "교수님들": true,
 		"연구원들": true, "평가위원": true, "신규입사자 분들": true,
 		"한희대 학생": true, "핸들러": true, "자문위원": true,
+		"식당 직원분": true,
 	}
 	// Role-only references (no actual name)
 	roleOnly := map[string]bool{
 		"작성자": true, "참여자": true, "담당자": true, "대화 참여자": true,
-		"작성자들": true, "참여자들": true, "영양사": true, "선생님": true,
-		"마스터": true, "입주자": true,
+		"작성자들": true, "참여자들": true, "영양사": true,
+		"마스터": true, "입주자": true, "팀리더": true, "윤팀장": true,
+		"노무사": true, "산업부 장관": true,
 	}
-	// Common nouns that should not be entities
-	commonNouns := map[string]bool{
-		"측정": true, "파이프라인": true, "아이디어": true, "추론": true,
-		"왼손": true, "저장": true, "마인드": true, "가입": true,
-		"등록": true, "주의": true, "로그인": true, "계정": true,
-		"선택": true, "참고": true, "부탁": true, "기반": true,
-		"인간": true, "인식": true, "적용": true, "처리": true,
-		"메뉴": true, "돼지국밥": true, "장애물": true, "시리얼": true,
-		"계약서": true, "세금계산서": true,
+	// Non-person entities that LLM wrongly classifies as person
+	nonPersonNames := map[string]bool{
+		"Isaac Sim": true, "Orin": true, "ai": true, "AIMY": true, "AiMY": true,
+		"aimy_control": true, "그림": true, "리파인": true,
 	}
-	// URL fragments / shell commands / code snippets
-	urlFragments := map[string]bool{
-		"software": true, "amp": true, "mailto": true, "fsSL": true,
-		"sh": true, "sudo": true, "pwd": true, "up": true,
-		"gt": true, "fromPWA": true, "tailnet": true, "pwtailscale": true,
-		"datagen": true, "vla": true,
+	// Entity types to drop entirely — these are almost always noise
+	dropTypes := map[string]bool{
+		"foreign_word": true,
+		"common_noun": true,
+		"proper_noun": true, // proper_noun은 person이나 organization으로 정확히 분류되어야 함
 	}
+	// Note: common noun / URL fragment filtering is handled by the LLM prompt
+	// (self-filtering instructions) and the dropTypes filter above.
+	// No hardcoded blocklists — the LLM is instructed to skip non-entity terms.
 
 	var filtered []Entity
 	dropped := 0
@@ -333,10 +407,23 @@ func filterNonPersons(entities []Entity) []Entity {
 			continue
 		}
 
+		// Drop noise entity types entirely
+		if dropTypes[e.Type] {
+			log.Printf("[llm] post-filter: dropped noise type %q (%q)", e.Type, name)
+			dropped++
+			continue
+		}
+
 		// Person-specific filters
 		if e.Type == "person" {
 			if honorifics[name] || collective[name] || roleOnly[name] {
 				log.Printf("[llm] post-filter: dropped non-person %q (honorific/collective/role)", name)
+				dropped++
+				continue
+			}
+			// Drop non-person names wrongly classified as person
+			if nonPersonNames[name] {
+				log.Printf("[llm] post-filter: dropped non-person %q (wrong type)", name)
 				dropped++
 				continue
 			}
@@ -346,20 +433,6 @@ func filterNonPersons(entities []Entity) []Entity {
 				dropped++
 				continue
 			}
-		}
-
-		// Common noun filter (any type)
-		if commonNouns[name] {
-			log.Printf("[llm] post-filter: dropped common noun %q", name)
-			dropped++
-			continue
-		}
-
-		// URL fragment / shell command filter
-		if urlFragments[name] {
-			log.Printf("[llm] post-filter: dropped URL/code fragment %q", name)
-			dropped++
-			continue
 		}
 
 		// Drop random hex strings (URL tokens, hash fragments)

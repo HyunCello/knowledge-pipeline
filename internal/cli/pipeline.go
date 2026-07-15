@@ -36,14 +36,21 @@ func NewPipeline(dbPath string, chunker chunk.SourceChunker) (*ingest.IngestPipe
 	if cfg.LLM.APIBase != "" {
 		pe := extract.NewPipelineExtractor(cfg.NER.GlinerURL, cfg.NER.KiwiURL)
 		llm := extract.NewLLMExtractor(cfg.LLM.APIBase, cfg.LLM.Model, cfg.LLM.APIKey)
-		hybrid := extract.NewHybridExtractor(pe, llm)
+		kiwi := extract.NewKiwiExtractor(cfg.NER.KiwiURL)
+		hybrid := extract.NewHybridExtractor(pe, llm, kiwi)
 		ner = ingest.NewHybridEntityRelationAdapter(hybrid)
+	}
+
+	// Build pipeline config from YAML, falling back to defaults
+	pipelineCfg := ingest.DefaultPipelineConfig()
+	if cfg.NER.Concurrency > 0 {
+		pipelineCfg.NERConcurrency = cfg.NER.Concurrency
 	}
 
 	pipeline := ingest.NewIngestPipeline(
 		gs, vs, ner,
 		chunker,
-		ingest.DefaultPipelineConfig(),
+		pipelineCfg,
 	)
 
 	return pipeline, cleanup, nil

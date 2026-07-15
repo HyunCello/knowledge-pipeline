@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hyuncello/kg/internal/model"
@@ -150,11 +151,23 @@ func (s *GraphStore) BatchCreateEntities(ctx context.Context, batch []map[string
 	return err
 }
 
-// BatchCreateRelationships creates RELATES_TO relationships in bulk using UNWIND.
+// BatchCreateRelationships creates typed relationships in bulk using UNWIND.
 // Each map must have source_id, target_id, and edge properties.
+// The relationship type is determined by the "relation" field, sanitized to
+// a Neo4j-compatible type name. All relationships also carry a RELATES_TO
+// label for generic traversal queries.
 func (s *GraphStore) BatchCreateRelationships(ctx context.Context, batch []map[string]any) error {
 	if len(batch) == 0 {
 		return nil
+	}
+	// Sanitize relation type for each row and group by type
+	// Neo4j requires relationship types to be valid identifiers (alphanumeric + underscore)
+	for _, row := range batch {
+		relation, _ := row["relation"].(string)
+		if relation == "" {
+			relation = "related_to"
+		}
+		row["rel_type"] = sanitizeRelType(relation)
 	}
 	cypher := `UNWIND $batch AS row
 		MATCH (src:Entity {id: row.source_id}), (tgt:Entity {id: row.target_id})
@@ -163,10 +176,37 @@ func (s *GraphStore) BatchCreateRelationships(ctx context.Context, batch []map[s
 		    r.source = row.source, r.category = row.category, r.confidence = row.confidence,
 		    r.rank = row.rank, r.created_by = row.created_by, r.source_uri = row.source_uri,
 		    r.valid_from = row.valid_from, r.valid_to = row.valid_to, r.provenance = row.provenance,
-		    r.conflict_resolution = row.conflict_resolution, r.competing = row.competing`
+		    r.conflict_resolution = row.conflict_resolution, r.competing = row.competing,
+		    r.rel_type = row.rel_type`
 	_, err := neo4j.ExecuteQuery(ctx, s.driver, cypher,
 		map[string]any{"batch": batch}, neo4j.EagerResultTransformer)
 	return err
+}
+
+// sanitizeRelType converts a relation string to a Neo4j-compatible relationship type.
+// Neo4j relationship types must match [A-Za-z_][A-Za-z0-9_]*.
+func sanitizeRelType(rel string) string {
+	if rel == "" {
+		return "RELATED_TO"
+	}
+	var b strings.Builder
+	for i, r := range rel {
+		if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r == '_' {
+			b.WriteRune(r)
+		} else if r >= '0' && r <= '9' {
+			if i == 0 {
+				b.WriteRune('_') // can't start with digit
+			}
+			b.WriteRune(r)
+		} else {
+			b.WriteRune('_')
+		}
+	}
+	result := b.String()
+	if result == "" {
+		return "RELATED_TO"
+	}
+	return strings.ToUpper(result)
 }
 
 // BatchCreateChunks creates Chunk nodes with embeddings in bulk using UNWIND.
@@ -465,18 +505,19 @@ func (s *GraphStore) UpsertEdge(e *model.Edge) (bool, error) {
 
 	_, err := neo4j.ExecuteQuery(ctx, s.driver,
 		`MATCH (s:Entity {id: $source_id}), (t:Entity {id: $target_id})
-		 MERGE (s)-[r:RELATES_TO {id: $edge_id}]->(t)
-		 SET r.relation = $relation, r.description = $description, r.weight = $weight,
-		     r.source = $source, r.category = $category, r.confidence = $confidence,
-		     r.rank = $rank, r.created_by = $created_by, r.source_uri = $source_uri,
-		     r.valid_from = $valid_from, r.valid_to = $valid_to,
-		     r.provenance = $provenance, r.conflict_resolution = $conflict_resolution,
-		     r.competing = $competing`,
+	 MERGE (s)-[r:RELATES_TO {id: $edge_id}]->(t)
+	 SET r.relation = $relation, r.description = $description, r.weight = $weight,
+	     r.source = $source, r.category = $category, r.confidence = $confidence,
+	     r.rank = $rank, r.created_by = $created_by, r.source_uri = $source_uri,
+	     r.valid_from = $valid_from, r.valid_to = $valid_to,
+	     r.provenance = $provenance, r.conflict_resolution = $conflict_resolution,
+	     r.competing = $competing, r.rel_type = $rel_type`,
 		map[string]any{
 			"source_id":           e.SourceID,
 			"target_id":           e.TargetID,
 			"edge_id":             e.EdgeID,
 			"relation":            e.Relation,
+			"rel_type":            sanitizeRelType(e.Relation),
 			"description":         e.Description,
 			"weight":              e.Weight,
 			"source":              e.Source,

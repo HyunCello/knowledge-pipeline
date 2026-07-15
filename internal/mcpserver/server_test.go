@@ -119,6 +119,14 @@ func (m *mcpMockVectorStore) SweepUnseen(source, token string) (int, error) {
 }
 func (m *mcpMockVectorStore) Close() error { return nil }
 
+func (m *mcpMockVectorStore) SetChunkStatus(chunkID, status string) error { return nil }
+func (m *mcpMockVectorStore) GetChunksByStatus(status string, limit int) ([]string, error) {
+	return nil, nil
+}
+func (m *mcpMockVectorStore) GetChunkContent(chunkID string) (string, error) {
+	return "", nil
+}
+
 // --- Tests ---
 
 // TestNewMCPServerRegistersAllTools는 newMCPServer가 nil이 아니고

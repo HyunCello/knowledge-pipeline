@@ -322,78 +322,22 @@ func BuildChannelEdges(ch Channel, memberIDs []string) []model.Edge {
 	return edges
 }
 
-// --- Conversation (window) node + edges ---
+// --- Direct edges (no conversation nodes) ---
 
-// MapConversationToNode converts a conversation window to a KG Node.
-// win is the slice of messages in the window, ch is the channel, channelName is the display name.
-func MapConversationToNode(win []Message, ch Channel, channelName string, windowIndex int) model.Node {
-	firstTS := win[0].TS
-	lastTS := win[len(win)-1].TS
-	nodeID := nodeID("conversation", ch.ID+":"+firstTS)
-
-	// Collect unique authors
-	authors := make(map[string]bool)
-	for _, msg := range win {
-		if msg.User != "" {
-			authors[msg.User] = true
-		}
-	}
-
-	startTime := tsToTime(firstTS)
-	endTime := tsToTime(lastTS)
-
-	desc := fmt.Sprintf("[%s] 대화 (메시지 %d건, 참여자 %d명, %s~%s)",
-		channelName, len(win), len(authors), startTime, endTime)
-
-	sourceURI := fmt.Sprintf("slack://conversation/%s/%s", ch.ID, firstTS)
-
-	prov := map[string]any{
-		"channel":      ch.ID,
-		"channelName":  channelName,
-		"firstTS":      firstTS,
-		"lastTS":       lastTS,
-		"messageCount": len(win),
-		"authorCount":  len(authors),
-		"windowIndex":  windowIndex,
-	}
-	provJSON, _ := json.Marshal(prov)
-
-	return model.Node{
-		NodeID:      nodeID,
-		Name:        channelName,
-		EntityType:  "conversation",
-		Description: desc,
-		Source:      slackSource,
-		Category:    "",
-		Confidence:  slackConfidence,
-		Rank:        slackRank,
-		CreatedBy:   slackCreatedBy,
-		SourceURI:   sourceURI,
-		ValidFrom:   startTime,
-		ValidTo:     "",
-		Provenance:  string(provJSON),
-		Aliases:     []string{},
-		MergeCount:  0,
-	}
-}
-
-// BuildConversationEdges creates edges for a conversation window.
-func BuildConversationEdges(win []Message, ch Channel, channelNodeID string, userCache map[string]User) []model.Edge {
+// BuildDirectEdges creates person→channel and person→person edges from a
+// conversation window, without creating intermediate conversation nodes.
+//
+// Edge types:
+//   - spoke_in: author → channel (deduped per window)
+//   - mentioned: author → mentioned user (deduped per window)
+//
+// The sourceURI and validFrom are derived from the first message in the window.
+func BuildDirectEdges(win []Message, ch Channel, channelNodeID string, userCache map[string]User) []model.Edge {
 	var edges []model.Edge
-	convNodeID := nodeID("conversation", ch.ID+":"+win[0].TS)
 	validFrom := tsToTime(win[0].TS)
 	sourceURI := fmt.Sprintf("slack://conversation/%s/%s", ch.ID, win[0].TS)
 
-	// posted_in — conversation → channel
-	if channelNodeID != "" {
-		edges = append(edges, newEdge(
-			convNodeID, channelNodeID, "posted_in",
-			fmt.Sprintf("Conversation in channel %s", ch.Name),
-			sourceURI, validFrom,
-		))
-	}
-
-	// authored_by — conversation → each unique author
+	// spoke_in — author → channel (deduped per window)
 	authorsSeen := make(map[string]bool)
 	for _, msg := range win {
 		if msg.User == "" || authorsSeen[msg.User] {
@@ -408,25 +352,29 @@ func BuildConversationEdges(win []Message, ch Channel, channelNodeID string, use
 				authorName = user.Name
 			}
 		}
-		edges = append(edges, newEdge(
-			convNodeID, authorNodeID, "authored_by",
-			fmt.Sprintf("Conversation authored by %s", authorName),
-			sourceURI, validFrom,
-		))
+		if channelNodeID != "" {
+			edges = append(edges, newEdge(
+				authorNodeID, channelNodeID, "spoke_in",
+				fmt.Sprintf("%s spoke in channel %s", authorName, ch.Name),
+				sourceURI, validFrom,
+			))
+		}
 	}
 
-	// mentions — conversation → mentioned users (deduped)
-	mentionedSeen := make(map[string]bool)
+	// mentioned — author → mentioned user (deduped per window)
+	mentionSeen := make(map[string]bool)
 	for _, msg := range win {
+		authorNodeID := nodeID("user", msg.User)
 		for _, uid := range parseMentions(msg.Text) {
-			if mentionedSeen[uid] {
+			key := msg.User + ":" + uid
+			if mentionSeen[key] {
 				continue
 			}
-			mentionedSeen[uid] = true
+			mentionSeen[key] = true
 			mentionedNodeID := nodeID("user", uid)
 			edges = append(edges, newEdge(
-				convNodeID, mentionedNodeID, "mentions",
-				fmt.Sprintf("Conversation mentions user %s", uid),
+				authorNodeID, mentionedNodeID, "mentioned",
+				fmt.Sprintf("Mentioned user %s", uid),
 				sourceURI, validFrom,
 			))
 		}

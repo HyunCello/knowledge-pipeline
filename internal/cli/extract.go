@@ -48,7 +48,8 @@ func NewExtractCmd() *cobra.Command {
 					}
 					llm.SetMaxGleaning(n)
 				}
-				hybrid := extract.NewHybridExtractor(pe, llm)
+				kiwi := extract.NewKiwiExtractor(cfg.NER.KiwiURL)
+				hybrid := extract.NewHybridExtractor(pe, llm, kiwi)
 				result, err = hybrid.ExtractEntitiesAndRelations(text)
 
 			default:

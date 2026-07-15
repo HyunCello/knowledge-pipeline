@@ -355,3 +355,38 @@ func (s *VectorStore) Close() error {
 	}
 	return nil
 }
+
+// SetChunkStatus updates the status column of a chunk in the vdb table.
+// Used by the 3-tier pipeline: pending → queued/skipped → processed.
+func (s *VectorStore) SetChunkStatus(chunkID, status string) error {
+	_, err := s.db.Exec(`UPDATE vdb SET status = $1 WHERE chunk_id = $2`, status, chunkID)
+	return err
+}
+
+// GetChunksByStatus returns chunk IDs with the given status, up to limit.
+func (s *VectorStore) GetChunksByStatus(status string, limit int) ([]string, error) {
+	rows, err := s.db.Query(`SELECT chunk_id FROM vdb WHERE status = $1 LIMIT $2`, status, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// GetChunkContent returns the content text of a chunk by its ID.
+func (s *VectorStore) GetChunkContent(chunkID string) (string, error) {
+	var content string
+	err := s.db.QueryRow(`SELECT content FROM vdb WHERE chunk_id = $1`, chunkID).Scan(&content)
+	if err != nil {
+		return "", err
+	}
+	return content, nil
+}

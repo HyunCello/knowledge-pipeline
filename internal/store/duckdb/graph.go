@@ -98,6 +98,8 @@ func (s *GraphStore) ensureSchema() error {
 	s.db.Exec(`ALTER TABLE vdb ADD COLUMN IF NOT EXISTS content_hash VARCHAR DEFAULT ''`)
 	// Migrate: add seen_token column for stale chunk detection
 	s.db.Exec(`ALTER TABLE vdb ADD COLUMN IF NOT EXISTS seen_token VARCHAR DEFAULT ''`)
+	// Migrate: add status column for 3-tier pipeline (pending→queued→processed/skipped)
+	s.db.Exec(`ALTER TABLE vdb ADD COLUMN IF NOT EXISTS status VARCHAR DEFAULT 'processed'`)
 
 	// Ingest watermark table — tracks last-processed timestamp per source+resource
 	_, err = s.db.Exec(`CREATE TABLE IF NOT EXISTS ingest_state (

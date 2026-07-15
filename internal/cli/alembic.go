@@ -42,7 +42,8 @@ Upserts results into Neo4j (or DuckDB fallback).`,
 			}
 			pe := extract.NewPipelineExtractor(cfg.NER.GlinerURL, cfg.NER.KiwiURL)
 			llm := extract.NewLLMExtractor(cfg.LLM.APIBase, cfg.LLM.Model, cfg.LLM.APIKey)
-			hybrid := extract.NewHybridExtractor(pe, llm)
+			kiwi := extract.NewKiwiExtractor(cfg.NER.KiwiURL)
+			hybrid := extract.NewHybridExtractor(pe, llm, kiwi)
 			extResult, err := hybrid.ExtractEntitiesAndRelations(text)
 			if err != nil {
 				return fmt.Errorf("hybrid extract: %w", err)

@@ -7,6 +7,7 @@
 set -euo pipefail
 
 MCP_URL="${HYKG_MCP_URL:-http://127.0.0.1:9100/mcp}"
+AUTH_TOKEN="${HYKG_AUTH_TOKEN:-}"
 SESSION_FILE="/tmp/hykg-mcp-session"
 
 # 세션 ID 로드
@@ -17,10 +18,15 @@ fi
 
 # initialize (최초 1회)
 if [[ -z "$SESSION_ID" ]]; then
+  AUTH_HEADER=()
+  if [[ -n "$AUTH_TOKEN" ]]; then
+    AUTH_HEADER=(-H "Authorization: Bearer $AUTH_TOKEN")
+  fi
   INIT_RESP=$(curl -sS -D /tmp/hykg-mcp-headers \
     -X POST "$MCP_URL" \
     -H "Content-Type: application/json" \
     -H "Accept: application/json, text/event-stream" \
+    "${AUTH_HEADER[@]}" \
     -d '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"hyuncello-kg-hook","version":"1.0.0"}}}')
   
   SESSION_ID=$(grep -i "^mcp-session-id:" /tmp/hykg-mcp-headers | tr -d '\r' | awk '{print $2}')
@@ -39,9 +45,14 @@ if [[ -z "$METHOD" ]]; then
 fi
 
 # tools/call 등 실제 호출
+AUTH_HEADER=()
+if [[ -n "$AUTH_TOKEN" ]]; then
+  AUTH_HEADER=(-H "Authorization: Bearer $AUTH_TOKEN")
+fi
 RESP=$(curl -sS -X POST "$MCP_URL" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
+  "${AUTH_HEADER[@]}" \
   ${SESSION_ID:+-H "Mcp-Session-Id: $SESSION_ID"} \
   -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$METHOD\",\"params\":$PARAMS}")
 

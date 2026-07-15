@@ -323,3 +323,55 @@ func (s *VectorStore) SweepUnseen(source, token string) (int, error) {
 func (s *VectorStore) Close() error {
 	return nil
 }
+
+// SetChunkStatus updates the status property of a Chunk node in Neo4j.
+func (s *VectorStore) SetChunkStatus(chunkID, status string) error {
+	ctx := context.Background()
+	_, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (c:Chunk {chunk_id: $chunk_id})
+		 SET c.status = $status`,
+		map[string]any{"chunk_id": chunkID, "status": status},
+		neo4j.EagerResultTransformer,
+	)
+	return err
+}
+
+// GetChunksByStatus returns chunk IDs with the given status, up to limit.
+func (s *VectorStore) GetChunksByStatus(status string, limit int) ([]string, error) {
+	ctx := context.Background()
+	result, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (c:Chunk {status: $status})
+		 RETURN c.chunk_id AS chunk_id
+		 LIMIT $limit`,
+		map[string]any{"status": status, "limit": limit},
+		neo4j.EagerResultTransformer,
+	)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, rec := range result.Records {
+		id, _, _ := neo4j.GetRecordValue[string](rec, "chunk_id")
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// GetChunkContent returns the content text of a chunk by its ID.
+func (s *VectorStore) GetChunkContent(chunkID string) (string, error) {
+	ctx := context.Background()
+	result, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (c:Chunk {chunk_id: $chunk_id})
+		 RETURN c.content AS content`,
+		map[string]any{"chunk_id": chunkID},
+		neo4j.EagerResultTransformer,
+	)
+	if err != nil {
+		return "", err
+	}
+	if len(result.Records) == 0 {
+		return "", fmt.Errorf("chunk not found: %s", chunkID)
+	}
+	content, _, _ := neo4j.GetRecordValue[string](result.Records[0], "content")
+	return content, nil
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/hyuncello/kg/internal/extract"
 	"github.com/hyuncello/kg/internal/model"
@@ -56,18 +57,27 @@ func (a *HybridEntityRelationAdapter) ExtractWithContext(ctx context.Context, te
 	}
 
 	// Convert entities → nodes (with resolver applied)
-	// Also strip honorifics from person names (e.g., "승표님" → "승표", "재욱샘" → "재욱")
+	// Strip honorifics from ALL entity names (not just person) — proper_noun에도 "병서샘" 같은 게 섞임
 	nodes := make([]model.Node, 0, len(result.Entities))
 	for _, e := range result.Entities {
 		entityName := e.Name
 		entityType := e.Type
 
-		// Strip honorifics from person names before resolution
-		if entityType == "person" && a.resolver != nil && a.resolver.Normalizer() != nil {
+		// Strip honorifics from ALL types, not just person
+		if a.resolver != nil && a.resolver.Normalizer() != nil {
 			stripped := a.resolver.Normalizer().StripHonorifics(entityName)
 			if stripped != entityName {
-				log.Printf("[adapter] stripped honorific: %q → %q", entityName, stripped)
+				log.Printf("[adapter] stripped honorific: %q → %q (type=%s)", entityName, stripped, entityType)
 				entityName = stripped
+			}
+		}
+
+		// Strip suffixes from person names: "의진이" → "의진", "천영훈 연구원" → "천영훈"
+		if entityType == "person" && a.resolver != nil && a.resolver.Normalizer() != nil {
+			cleaned := cleanPersonName(entityName, a.resolver.Normalizer())
+			if cleaned != entityName {
+				log.Printf("[adapter] cleaned person name: %q → %q", entityName, cleaned)
+				entityName = cleaned
 			}
 		}
 
@@ -158,4 +168,44 @@ func (a *HybridEntityRelationAdapter) ExtractWithContext(ctx context.Context, te
 	}
 
 	return nodes, edges, nil
+}
+
+// cleanPersonName removes common Korean suffixes from person names.
+// "의진이" → "의진", "천영훈 연구원" → "천영훈", "영훈씨랑" → "영훈"
+func cleanPersonName(name string, n *KoreanNameNormalizer) string {
+	if name == "" || n == nil {
+		return name
+	}
+	runes := []rune(name)
+	if len(runes) < 2 {
+		return name
+	}
+
+	// Suffixes to strip from person names (Korean)
+	suffixes := []string{
+		"연구원", "씨랑", "씨한테", "씨꺼", "씌", "이랑", "이",
+	}
+	for _, suffix := range suffixes {
+		suffixRunes := []rune(suffix)
+		if len(runes) <= len(suffixRunes) {
+			continue
+		}
+		resultLen := len(runes) - len(suffixRunes)
+		if resultLen < 2 {
+			continue
+		}
+		match := true
+		for i := 0; i < len(suffixRunes); i++ {
+			if runes[len(runes)-len(suffixRunes)+i] != suffixRunes[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return string(runes[:resultLen])
+		}
+	}
+
+	// Strip trailing whitespace
+	return strings.TrimSpace(name)
 }

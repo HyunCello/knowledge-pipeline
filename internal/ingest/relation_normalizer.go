@@ -44,7 +44,41 @@ func NormalizeRelation(s string) string {
 		r = canon
 	}
 
+	// Step 5: Fallback — unknown relations map to related_to
+	// This prevents 10,000+ unique relation types from polluting the graph.
+	// Only well-known relations survive; everything else becomes related_to.
+	if !isKnownRelation(r) {
+		return "related_to"
+	}
+
 	return r
+}
+
+// isKnownRelation checks if a relation type is in the canonical set.
+var knownRelationsSet map[string]bool
+
+func init() {
+	knownRelationsSet = make(map[string]bool)
+	for _, v := range relationSynonyms {
+		knownRelationsSet[v] = true
+	}
+	for _, v := range tenseMap {
+		knownRelationsSet[v] = true
+	}
+	for _, v := range koreanRelationMap {
+		knownRelationsSet[v] = true
+	}
+	// Add structural relations
+	for _, r := range []string{
+		"authored_by", "posted_in", "mentions", "replies_to",
+		"same_as", "related_to", "part_of", "has_component",
+	} {
+		knownRelationsSet[r] = true
+	}
+}
+
+func isKnownRelation(r string) bool {
+	return knownRelationsSet[r]
 }
 
 // tenseMap maps past-tense relation verbs to present tense.

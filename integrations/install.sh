@@ -16,6 +16,27 @@ INTEGRATIONS_DIR="$(cd "$(dirname "$0")" && pwd)"
 SHARED_DIR="$INTEGRATIONS_DIR/shared"
 MCP_URL="${HYKG_MCP_URL:-http://127.0.0.1:9100/mcp}"
 
+# ─── Auth Token ──────────────────────────────────────────────────────────────
+# Bearer token for MCP HTTP transport.  If HYKG_AUTH_TOKEN is already set in
+# the environment, use it.  Otherwise generate a new one and persist it to
+# ~/.hykg-auth-token so subsequent installs reuse the same token.
+AUTH_TOKEN="${HYKG_AUTH_TOKEN:-}"
+TOKEN_FILE="$HOME/.hykg-auth-token"
+
+if [[ -z "$AUTH_TOKEN" ]]; then
+  if [[ -f "$TOKEN_FILE" ]]; then
+    AUTH_TOKEN=$(cat "$TOKEN_FILE")
+    info "Reusing existing auth token from $TOKEN_FILE"
+  else
+    AUTH_TOKEN="hykg-$(openssl rand -hex 32)"
+    echo "$AUTH_TOKEN" > "$TOKEN_FILE"
+    chmod 600 "$TOKEN_FILE"
+    ok "Generated new auth token → $TOKEN_FILE"
+  fi
+fi
+
+export HYKG_AUTH_TOKEN="$AUTH_TOKEN"
+
 # Colors
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -321,11 +342,13 @@ main() {
   echo ""
   ok "${BOLD}설치 완료${NC}"
   echo ""
-  info "환경 변수 (선택):"
+  info "환경 변수:"
   echo "  HYKG_MCP_URL=$MCP_URL"
+  echo "  HYKG_AUTH_TOKEN=$AUTH_TOKEN"
   echo "  HYKG_GROUP_ID=<에이전트별 기본값>"
   echo "  HYKG_TOP_K=5"
   echo ""
+  info "토큰 파일: $TOKEN_FILE"
   info "제거: ./uninstall.sh $target"
   echo ""
 }

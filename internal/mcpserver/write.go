@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/google/uuid"
@@ -164,6 +165,60 @@ func registerAddObservationTool(s *server.MCPServer, gs store.GraphStore) {
 		fmt.Fprintf(&b, "  Description: %s\n", node.Description)
 		fmt.Fprintf(&b, "  Type:        %s\n", node.EntityType)
 		fmt.Fprintf(&b, "  Source:      %s\n", node.Source)
+		return mcp.NewToolResultText(b.String()), nil
+	})
+}
+
+// registerCreateChunkTool registers the `create_chunk` tool: 대화를 VDB chunk로 저장.
+// 외부 에이전트의 sync-turn 훅이 호출. status=pending으로 저장되고,
+// 서버측 가치 판정 goroutine이 queued/skipped로 분류한 후
+// 배치 NER 파이프라인이 구조화된 노드/엣지로 추출.
+func registerCreateChunkTool(s *server.MCPServer, vs store.VectorStore) {
+	s.AddTool(mcp.NewTool("create_chunk",
+		mcp.WithDescription("Store a conversation turn as a raw chunk in the vector database. "+
+			"Used by external agent sync hooks to persist conversations for later entity extraction. "+
+			"Chunks are immediately searchable via vector search, and queued for batch NER extraction."),
+		mcp.WithString("content", mcp.Required(), mcp.Description("Conversation text to store")),
+		mcp.WithString("source", mcp.Description("Source agent (e.g. claude-code, codex, opencode)"), mcp.DefaultString("mcp")),
+		mcp.WithString("source_uri", mcp.Description("Optional source URI (e.g. agent session ID)")),
+		mcp.WithString("group_id", mcp.Description("Agent namespace"), mcp.DefaultString("default")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		content := req.GetString("content", "")
+		if content == "" {
+			return mcp.NewToolResultError("content is required"), nil
+		}
+		source := req.GetString("source", "mcp")
+		sourceURI := req.GetString("source_uri", "")
+		groupID := req.GetString("group_id", "default")
+
+		chunk := &model.Chunk{
+			ChunkID:   uuid.New().String(),
+			Source:    source,
+			SourceURI: sourceURI,
+			Content:   content,
+			DocID:     groupID,
+		}
+
+		// UpsertWithHash handles embedding internally
+		embedded, err := vs.UpsertWithHash(chunk)
+		if err != nil {
+			return mcp.NewToolResultErrorFromErr("create_chunk failed", err), nil
+		}
+
+		// Set status=pending for the 3-tier pipeline
+		if err := vs.SetChunkStatus(chunk.ChunkID, "pending"); err != nil {
+			// Non-fatal: chunk is stored, just won't be picked up by pipeline
+			fmt.Fprintf(os.Stderr, "warning: SetChunkStatus failed: %v\n", err)
+		}
+
+		var b strings.Builder
+		fmt.Fprintf(&b, "Stored chunk:\n")
+		fmt.Fprintf(&b, "  ID:       %s\n", chunk.ChunkID)
+		fmt.Fprintf(&b, "  Source:   %s\n", source)
+		fmt.Fprintf(&b, "  GroupID:  %s\n", groupID)
+		fmt.Fprintf(&b, "  Embedded: %v\n", embedded)
+		fmt.Fprintf(&b, "  Status:   pending\n")
+		fmt.Fprintf(&b, "  Length:   %d chars\n", len(content))
 		return mcp.NewToolResultText(b.String()), nil
 	})
 }

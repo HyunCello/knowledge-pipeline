@@ -12,24 +12,27 @@ import (
 // HybridExtractor combines NER (GLiNER+Kiwi) with LLM extraction.
 //
 // Flow:
-//   1. NER pipeline (GLiNER→Kiwi, local, ~0 cost) → entity candidates
-//   2. NER results injected into LLM prompt as hints
-//   3. LLM (1 call) → entities + relations, using NER hints to avoid missing entities
+//   1. NER pipeline (GLiNER→Kiwi, local, ~0 cost) → entity candidates (hints)
+//   2. LLM (1st call) → entities + relations, using NER hints
+//   3. Kiwi POS validation: entity names that are all NNG (common nouns) → "suspicious"
+//   4. LLM (2nd call, only if suspicious entities exist) → judge: keep or drop
 //
 // This gives NER+LLM accuracy (avg +2.2 entities, +2.0 relations vs LLM-only)
-// while keeping LLM calls at 1 per chunk.
+// while keeping LLM calls at 1 per chunk (2nd call only when needed, with a short prompt).
 type HybridExtractor struct {
-	ner       *PipelineExtractor
-	llm       *LLMExtractor
-	nerTimeout time.Duration // timeout for NER calls
+	ner        *PipelineExtractor
+	llm        *LLMExtractor
+	kiwi       *KiwiExtractor // for POS-based post-validation
+	nerTimeout time.Duration  // timeout for NER calls
 }
 
 // NewHybridExtractor creates a NER+LLM hybrid extractor.
 // nerURLs: [glinerURL, kiwiURL] — empty strings use defaults.
-func NewHybridExtractor(ner *PipelineExtractor, llm *LLMExtractor) *HybridExtractor {
+func NewHybridExtractor(ner *PipelineExtractor, llm *LLMExtractor, kiwi *KiwiExtractor) *HybridExtractor {
 	return &HybridExtractor{
-		ner:       ner,
-		llm:       llm,
+		ner:        ner,
+		llm:        llm,
+		kiwi:       kiwi,
 		nerTimeout: 10 * time.Second,
 	}
 }
@@ -73,7 +76,12 @@ func (e *HybridExtractor) ExtractEntitiesAndRelations(text string) (*ExtractResu
 
 	entities, relations := parseEntityRelationResponse(content)
 
-	// --- Phase 3: Merge NER entities that LLM missed ---
+	// --- Phase 3: Kiwi POS validation (LLM → NER → LLM) ---
+	// Use Kiwi to POS-tag entity names. If all tokens are NNG (common noun),
+	// the entity is "suspicious" — send only those to a 2nd LLM call for judgment.
+	entities = e.kiwiValidate(entities, text)
+
+	// --- Phase 4: Merge NER entities that LLM missed ---
 	merged := mergeNERIntoLLM(entities, nerEntities)
 
 	method := "hybrid"
@@ -217,6 +225,32 @@ NER entities: %s
 2. Write descriptions in the SAME LANGUAGE as the input text.
 3. "subject" and "object" in relations must match entity names exactly.
 4. No duplicate entities or relations.
+5. **Do NOT extract common nouns, generic verbs, or everyday words as entities.**
+   Skip: 측정, 파이프라인, 아이디어, 추론, 저장, 마인드, 가입, 등록, 주의, 로그인, 계정,
+   선택, 참고, 부탁, 기반, 인간, 인식, 적용, 처리, 메뉴, 장애물, 시리얼, 계약서, 세금계산서.
+   Skip: URL fragments (software, amp, mailto, fsSL, sh, sudo, pwd, gt, tailnet, datagen, vla).
+   Skip: shell commands, code snippets, random hex strings.
+   If a word is a common noun or generic term, do NOT include it as an entity.
+6. **Relation types MUST be from this list only** (use the closest match):
+   authored_by, posted_in, mentions, uses, includes, belongs_to, related_to,
+   part_of, requests, participates_in, asks_about, involves, works_on,
+   is_type_of, used_for, used_in, requires, performs, develops, manufactures,
+   supports, provides, enables, depends_on, connects_to, runs_on, hosts,
+   shares, describes, evaluates, implements, installs, deploys, integrates,
+   produces, manages, controls, causes, affects, improves, replaces,
+   announces, schedules, plans, resolves, creates, modifies, updates,
+   reports, measures, analyzes, compares, configures, generates, processes,
+   monitors, repairs, purchases, ships, assembles, equips, assigns,
+   responsible_for, based_on, located_in, targets, features, operates,
+   covers, leads, owns, sells, suggests, recommends, demonstrates,
+   documents, addresses, represents, handles, adjusts, conducts,
+   eliminates, corrects, excludes, adopts, prepares, reworks, renames,
+   removes, adds, imports, exports, designates, subscribes_to, same_as,
+   has_feature, has_property, has_spec, has_issue, alternative_to,
+   tested_on, tested_with, tested_in, mounted_on, attached_to,
+   manufactured_by, developed_by, used_by, used_at, used_with,
+   requests_purchase, requests_purchase_of, compared_to, scheduled_on
+   If none fit, use "related_to". Do NOT invent new relation types.
 
 ## Input Text
 %s
@@ -238,3 +272,175 @@ func nerEntitiesToJSON(entities []Entity) string {
 
 // Avoid unused import warning
 var _ = sync.WaitGroup{}
+
+// kiwiValidate uses Kiwi POS tagger to identify "suspicious" entities —
+// entity names where ALL tokens are NNG (common noun).
+// Suspicious entities are sent to a 2nd LLM call for final judgment.
+// If Kiwi is not configured or fails, entities pass through unchanged.
+func (e *HybridExtractor) kiwiValidate(entities []Entity, originalText string) []Entity {
+	if e.kiwi == nil || len(entities) == 0 {
+		return entities
+	}
+
+	// Batch-tokenize all entity names via Kiwi
+	suspicious := make(map[string]bool) // entity name → suspicious
+	for i := range entities {
+		name := strings.TrimSpace(entities[i].Name)
+		if name == "" || len([]rune(name)) <= 1 {
+			continue
+		}
+		// Skip non-Korean names — Kiwi NNG filter only makes sense for Korean
+		if !hasKorean(name) {
+			continue
+		}
+		// Skip person/organization — these are already filtered by filterNonPersons
+		if entities[i].Type == "person" || entities[i].Type == "organization" {
+			continue
+		}
+
+		// Tokenize entity name via Kiwi
+		result, err := e.kiwi.Extract(name)
+		if err != nil || result == nil {
+			continue
+		}
+
+		// Check if ALL noun tokens are NNG (common noun)
+		// If there's at least one NNP (proper noun) or SL (foreign), it's not suspicious
+		allNNG := true
+		hasAnyNoun := false
+		for _, tok := range result.Entities {
+			// Kiwi maps NNP→proper_noun, NNG→common_noun, SL→foreign_word
+			// We check the Source field to determine the original tag
+			// Actually, KiwiExtractor.Extract returns entities with Type field
+			// proper_noun=NNP, common_noun=NNG, foreign_word=SL
+			if tok.Type == "common_noun" {
+				hasAnyNoun = true
+			} else if tok.Type == "proper_noun" || tok.Type == "foreign_word" {
+				allNNG = false
+				break
+			}
+		}
+		if allNNG && hasAnyNoun {
+			suspicious[name] = true
+		}
+	}
+
+	if len(suspicious) == 0 {
+		return entities
+	}
+
+	// 2nd LLM call: ask the LLM to judge only the suspicious entities
+	dropSet := e.llmJudgeSuspicious(entities, suspicious, originalText)
+	if len(dropSet) == 0 {
+		return entities
+	}
+
+	// Filter out dropped entities
+	var filtered []Entity
+	dropped := 0
+	for _, ent := range entities {
+		if dropSet[strings.TrimSpace(ent.Name)] {
+			dropped++
+			continue
+		}
+		filtered = append(filtered, ent)
+	}
+	if dropped > 0 {
+		log.Printf("[hybrid] Kiwi+LLM validation: dropped %d suspicious common-noun entities", dropped)
+	}
+	return filtered
+}
+
+// llmJudgeSuspicious sends suspicious entities to a 2nd LLM call for judgment.
+// Returns a set of entity names that should be dropped.
+func (e *HybridExtractor) llmJudgeSuspicious(entities []Entity, suspicious map[string]bool, originalText string) map[string]bool {
+	dropSet := make(map[string]bool)
+
+	// Build list of suspicious entities with their types and descriptions
+	var suspects []Entity
+	for _, ent := range entities {
+		if suspicious[strings.TrimSpace(ent.Name)] {
+			suspects = append(suspects, ent)
+		}
+	}
+	if len(suspects) == 0 {
+		return dropSet
+	}
+
+	// Build a short prompt for the 2nd LLM call
+	var suspectList strings.Builder
+	for i, s := range suspects {
+		if i > 0 {
+			suspectList.WriteString(", ")
+		}
+		suspectList.WriteString(fmt.Sprintf(`{"name":%q,"type":%q,"description":%q}`, s.Name, s.Type, s.Description))
+	}
+
+	prompt := fmt.Sprintf(`You are a Knowledge Graph entity validator. The following entities were extracted from a text, but a Korean POS tagger (Kiwi) classified ALL their name tokens as NNG (common noun) — not proper nouns.
+
+Common nouns are usually NOT good Knowledge Graph entities. However, some technical terms or concepts may legitimately be common nouns (e.g., "장애물 회피" = obstacle avoidance, a valid method entity).
+
+For each entity, decide: KEEP (it's a legitimate entity) or DROP (it's a generic common noun, not worth storing in a knowledge graph).
+
+## Suspicious Entities
+%s
+
+## Original Text (for context)
+%s
+
+## Output (JSON only)
+{"judgments":[{"name":"<entity name>","verdict":"keep"|"drop"}]}`, suspectList.String(), truncateText(originalText, 2000))
+
+	content, err := e.llm.callLLM(prompt)
+	if err != nil {
+		log.Printf("[hybrid] 2nd LLM judgment failed: %v — keeping all suspicious entities", err)
+		return dropSet
+	}
+
+	// Parse judgment response
+	content = strings.TrimSpace(content)
+	if strings.HasPrefix(content, "```") {
+		if idx := strings.Index(content, "\n"); idx != -1 {
+			content = content[idx+1:]
+		}
+		content = strings.TrimSuffix(content, "```")
+		content = strings.TrimSpace(content)
+	}
+
+	var resp struct {
+		Judgments []struct {
+			Name    string `json:"name"`
+			Verdict string `json:"verdict"`
+		} `json:"judgments"`
+	}
+	if err := json.Unmarshal([]byte(content), &resp); err != nil {
+		log.Printf("[hybrid] 2nd LLM judgment parse failed: %v — keeping all", err)
+		return dropSet
+	}
+
+	for _, j := range resp.Judgments {
+		if strings.ToLower(j.Verdict) == "drop" {
+			dropSet[strings.TrimSpace(j.Name)] = true
+		}
+	}
+	return dropSet
+}
+
+// hasKorean returns true if the string contains at least one Korean character.
+func hasKorean(s string) bool {
+	for _, r := range s {
+		if r >= 0xAC00 && r <= 0xD7A3 {
+			return true
+		}
+	}
+	return false
+}
+
+// truncateText truncates text to at most maxRunes runes, appending "..." if truncated.
+func truncateText(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes]) + "..."
+}

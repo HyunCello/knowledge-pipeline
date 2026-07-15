@@ -39,6 +39,17 @@ type VectorStore interface {
 	// Returns the number of deleted chunks.
 	SweepUnseen(source, token string) (int, error)
 
+	// SetChunkStatus updates the status column of a chunk (pending/queued/processed/skipped).
+	// Used by the 3-tier pipeline: create_chunk sets pending, evaluator sets queued/skipped,
+	// batch extractor sets processed.
+	SetChunkStatus(chunkID, status string) error
+
+	// GetChunksByStatus returns chunk IDs with the given status, up to limit.
+	GetChunksByStatus(status string, limit int) ([]string, error)
+
+	// GetChunkContent returns the content text of a chunk by its ID.
+	GetChunkContent(chunkID string) (string, error)
+
 	// Lifecycle
 	Close() error
 }

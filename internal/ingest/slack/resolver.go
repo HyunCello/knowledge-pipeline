@@ -64,17 +64,29 @@ func BuildResolver(users []User, channels []Channel) *ingest.EntityResolver {
 			displayName = u.Name
 		}
 
-		// Skip deleted users with no real_name — their profile.display_name
+		// Deleted users with no real_name: their profile.display_name
 		// may collide with active users (e.g., two "김의진" accounts where
-		// one is deleted). Only register if we have a real_name to avoid
-		// polluting the nameIndex with stale aliases.
+		// one is deleted). However, their Slack username (u.Name) is globally
+		// unique and safe to register in nameIndex.
 		if u.Deleted && u.RealName == "" {
-			// Still register the Slack user ID as alias so historical
-			// mentions by ID can resolve, but don't add display name
-			// to nameIndex (avoids homonym collision).
+			// Register Slack user ID as alias
 			r.RegisterAlias(u.ID, canonicalID)
 			if u.Name != "" {
 				r.RegisterAlias(u.Name, canonicalID)
+				// Also register in nameIndex via RegisterStructuredPerson
+				// so ResolveWithContext (Tier 1) can find it.
+				// u.Name is globally unique — no collision risk.
+				r.RegisterStructuredPerson(u.Name, sourceURI, canonicalID, nil)
+			}
+			// Try to infer display name from DM channel
+			if inferred, ok := dmNameMap[u.ID]; ok {
+				r.RegisterAlias(inferred, canonicalID)
+				// Register inferred name as an alias in nameIndex too
+				if u.Name != "" {
+					r.RegisterStructuredPerson(u.Name, sourceURI, canonicalID, []string{inferred})
+				} else {
+					r.RegisterStructuredPerson(inferred, sourceURI, canonicalID, nil)
+				}
 			}
 			continue
 		}

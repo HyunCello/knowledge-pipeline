@@ -4,6 +4,7 @@ import (
 	"strings"
 	"fmt"
 	"os"
+	"strconv"
 
 	"gopkg.in/yaml.v3"
 )
@@ -51,8 +52,9 @@ type ServerCfg struct {
 
 // NERCfg configures the NER pipeline endpoints.
 type NERCfg struct {
-	GlinerURL string `yaml:"gliner_url"`
-	KiwiURL   string `yaml:"kiwi_url"`
+	GlinerURL   string `yaml:"gliner_url"`
+	KiwiURL     string `yaml:"kiwi_url"`
+	Concurrency int    `yaml:"concurrency"` // parallel LLM extraction goroutines (default: 4)
 }
 
 // ResolverCfg configures the entity resolution pipeline.
@@ -169,8 +171,9 @@ func Load(path string) (*Config, error) {
 			Model:   DefaultLLMModel,
 		},
 		NER: NERCfg{
-			GlinerURL: DefaultNERGlinerURL,
-			KiwiURL:   DefaultNERKiwiURL,
+			GlinerURL:   DefaultNERGlinerURL,
+			KiwiURL:     DefaultNERKiwiURL,
+			Concurrency: 4,
 		},
 		TemplatesDir: expandHome(DefaultTemplatesDir),
 	}
@@ -243,6 +246,11 @@ func Load(path string) (*Config, error) {
 	}
 	if v := os.Getenv("HYKG_NER_KIWI_URL"); v != "" {
 		cfg.NER.KiwiURL = v
+	}
+	if v := os.Getenv("HYKG_NER_CONCURRENCY"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.NER.Concurrency = n
+		}
 	}
 	if v := os.Getenv("HYKG_LLM_API_BASE"); v != "" {
 		cfg.LLM.APIBase = v

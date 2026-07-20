@@ -5,12 +5,29 @@ import (
 	"os"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/hyuncello/kg/config"
 	"github.com/hyuncello/kg/internal/extract"
 	"github.com/hyuncello/kg/internal/model"
 	"github.com/hyuncello/kg/internal/storeinit"
 	"github.com/spf13/cobra"
 )
+
+// batchNamespace is the UUID namespace for deterministic batch-extracted entity IDs.
+// Using name-based deterministic IDs prevents the id="" overwrite bug where all
+// entities from a chunk would MERGE into a single node.
+var batchNamespace = uuid.MustParse("6ba7b811-9dad-11d1-80b4-00c04fd430c8") // DNS namespace
+
+// batchNodeID generates a deterministic node ID for a batch-extracted entity.
+// Same name → same ID → MERGE updates instead of overwriting.
+func batchNodeID(name string) string {
+	return uuid.NewSHA1(batchNamespace, []byte("batch-extract:"+name)).String()
+}
+
+// batchEdgeID generates a deterministic edge ID for a batch-extracted relation.
+func batchEdgeID(sourceID, relation, targetID string) string {
+	return uuid.NewSHA1(batchNamespace, []byte(fmt.Sprintf("edge:%s:%s:%s", sourceID, relation, targetID))).String()
+}
 
 // NewProcessQueuedCmd creates the `process-queued` command:
 // Fetches chunks with status=queued from VDB, runs NER+LLM extraction,
@@ -74,6 +91,7 @@ Run via cron every 10 minutes.`,
 			}
 
 			processed, failed := 0, 0
+			totalEntities, totalRelations := 0, 0
 			for _, chunkID := range chunkIDs {
 				content, err := vs.GetChunkContent(chunkID)
 				if err != nil {
@@ -95,10 +113,14 @@ Run via cron every 10 minutes.`,
 					continue
 				}
 
-				// Upsert entities as nodes
+				// Upsert entities as nodes (name-based deterministic ID)
+				// Build name→ID map for relation edge creation
+				entityIDs := make(map[string]string, len(result.Entities))
 				for _, e := range result.Entities {
+					nodeID := batchNodeID(e.Name)
+					entityIDs[e.Name] = nodeID
 					node := &model.Node{
-						NodeID:      "", // let store generate or use name-based ID
+						NodeID:      nodeID,
 						Name:        e.Name,
 						Description: e.Description,
 						EntityType:  e.Type,
@@ -107,6 +129,35 @@ Run via cron every 10 minutes.`,
 					}
 					if _, err := gs.UpsertNode(node); err != nil {
 						fmt.Fprintf(os.Stderr, "  [WARN] upsert node %s: %v\n", e.Name, err)
+					} else {
+						totalEntities++
+					}
+				}
+
+				// Upsert relations as edges
+				for _, r := range result.Relations {
+					srcID, ok := entityIDs[r.Subject]
+					if !ok {
+						// Entity not in this batch — generate ID by name for consistency
+						srcID = batchNodeID(r.Subject)
+					}
+					tgtID, ok := entityIDs[r.Object]
+					if !ok {
+						tgtID = batchNodeID(r.Object)
+					}
+					edge := &model.Edge{
+						EdgeID:      batchEdgeID(srcID, r.Predicate, tgtID),
+						SourceID:    srcID,
+						TargetID:    tgtID,
+						Relation:    r.Predicate,
+						Description: r.Description,
+						Source:      "batch-extract",
+						Confidence:  r.Confidence,
+					}
+					if _, err := gs.UpsertEdge(edge); err != nil {
+						fmt.Fprintf(os.Stderr, "  [WARN] upsert edge %s--%s--> %s: %v\n", r.Subject, r.Predicate, r.Object, err)
+					} else {
+						totalRelations++
 					}
 				}
 
@@ -118,8 +169,8 @@ Run via cron every 10 minutes.`,
 				}
 			}
 
-			fmt.Fprintf(os.Stderr, "Done: %d processed, %d failed, %d entities extracted (%s)\n",
-				processed, failed, 0, time.Now().Format("15:04:05"))
+			fmt.Fprintf(os.Stderr, "Done: %d processed, %d failed, %d entities extracted, %d relations extracted (%s)\n",
+				processed, failed, totalEntities, totalRelations, time.Now().Format("15:04:05"))
 			return nil
 		},
 	}

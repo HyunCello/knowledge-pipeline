@@ -10,13 +10,14 @@ Hermes는 `provider.py`의 `on_turn_start` → `prefetch()` / `on_turn_end` → 
 ## 빠른 시작
 
 ```bash
-# 전체 설치 (3개 에이전트 전부)
+# 전체 설치 (4개 에이전트 전부)
 ./install.sh all
 
 # 개별 설치
 ./install.sh claude-code
 ./install.sh codex
 ./install.sh opencode
+./install.sh kimi-code
 
 # 제거
 ./uninstall.sh all
@@ -44,6 +45,9 @@ integrations/
 ├── codex/                  # Codex CLI (command hooks, OMX 병합)
 │   ├── hooks.example.json
 │   └── README.md
+├── kimi-code/              # Kimi Code CLI (MCP 서버 + Stop hook)
+│   ├── config.example.toml
+│   └── README.md
 └── README.md              # 이 파일
 ```
 
@@ -55,6 +59,7 @@ integrations/
 | **OpenCode** | TypeScript 플러그인 | `chat.message` | `event` (completed) | `opencode` |
 | **Claude Code** | Command hooks (bash) | `UserPromptSubmit` | `Stop` | `claude-code` |
 | **Codex** | Command hooks (bash) | `UserPromptSubmit` | `Stop` | `codex` |
+| **Kimi Code** | MCP 서버 + Stop hook (TOML) | MCP 도구 자동 호출 | `Stop` | `kimi-code` |
 
 ## install.sh 동작
 
@@ -70,6 +75,7 @@ integrations/
 | Claude Code | `~/.claude/settings.json` | JSON 병합 |
 | Codex | `~/.codex/hooks.json` | JSON 병합 (OMX 보존) |
 | OpenCode | `~/.config/opencode/plugins/hyuncello-kg/` | 플러그인 복사 + 빌드 + `opencode.json` 등록 |
+| Kimi Code | `~/.kimi/config.toml` + `kimi mcp add` | MCP 서버 등록 + Stop hook TOML 병합 |
 
 ## 핵심 원칙
 

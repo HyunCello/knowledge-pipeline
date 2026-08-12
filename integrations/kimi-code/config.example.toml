@@ -1,0 +1,23 @@
+# hyuncello-kg hooks for Kimi Code CLI
+#
+# prefetch: MCP 서버로 등록 (kimi mcp add). UserPromptSubmit hook이 아닌
+#           에이전트가 get_context 도구를 자동 호출하는 방식.
+# sync_turn: Stop hook으로 context.jsonl에서 대화 추출 → KG 저장.
+#
+# 설치: ./install.sh kimi-code
+#
+# 수동 설치:
+#
+# 1. MCP 서버 등록:
+#    kimi mcp add --transport http hyuncello-kg http://127.0.0.1:9100/mcp
+#
+# 2. Stop hook을 ~/.kimi/config.toml에 추가:
+#
+# [[hooks]]
+# event = "Stop"
+# command = "bash ~/.hermes/plugins/hyuncello_kg/integrations/shared/sync-turn.sh"
+#
+# 환경 변수:
+#   HYKG_MCP_URL   (default: http://127.0.0.1:9100/mcp)
+#   HYKG_GROUP_ID  (default: kimi-code)
+#   HYKG_TOP_K     (default: 5)

@@ -1,8 +1,9 @@
 #!/bin/bash
-# hyuncello-kg sync_turn hook (Claude Code / Codex 공통)
+# hyuncello-kg sync_turn hook (Claude Code / Codex / Kimi Code 공통)
 #
 # Stop 이벤트에서 호출됨.
-# stdin: { "hook_event_name": "Stop", "transcript_path": "...", "session_id": "...", ... }
+# stdin (Claude Code): { "hook_event_name": "Stop", "transcript_path": "...", "session_id": "..." }
+# stdin (Kimi Code):   { "hook_event_name": "Stop", "session_id": "...", "cwd": "...", "stop_hook_active": false }
 # stdout: {} (빈 응답 = 정상 종료 허용)
 #
 # Hermes의 on_turn_end → sync_turn(user, assistant)와 동일.
@@ -35,7 +36,37 @@ except:
     print('')
 " 2>/dev/null)
 
-# transcript에서 마지막 user + assistant 메시지 추출
+# stdin에서 cwd 추출 (Kimi Code 세션 파일 경로 계산용)
+CWD=$(echo "$INPUT" | python3 -c "
+import sys, json
+try:
+    data = json.load(sys.stdin)
+    print(data.get('cwd', ''))
+except:
+    print('')
+" 2>/dev/null)
+
+# Kimi Code fallback: transcript_path가 없으면 session_id + cwd로 세션 파일 찾기
+# Kimi Code 세션 경로: ~/.kimi/sessions/{md5(cwd)}/{session_id}/context.jsonl
+if [[ -z "$TRANSCRIPT_PATH" || ! -f "$TRANSCRIPT_PATH" ]]; then
+  if [[ -n "$SESSION_ID" && -n "$CWD" ]]; then
+    KIMI_SHARE_DIR="${KIMI_SHARE_DIR:-$HOME/.kimi}"
+    TRANSCRIPT_PATH=$(python3 -c "
+import hashlib, os, sys
+cwd = sys.argv[1]
+session_id = sys.argv[2]
+share_dir = os.environ.get('KIMI_SHARE_DIR', os.path.expanduser('~/.kimi'))
+dir_hash = hashlib.md5(cwd.encode()).hexdigest()
+path = os.path.join(share_dir, 'sessions', dir_hash, session_id, 'context.jsonl')
+if os.path.isfile(path):
+    print(path)
+else:
+    print('')
+" "$CWD" "$SESSION_ID" 2>/dev/null)
+  fi
+fi
+
+# 여전히 transcript 파일이 없으면 종료
 if [[ -z "$TRANSCRIPT_PATH" || ! -f "$TRANSCRIPT_PATH" ]]; then
   echo '{}'
   exit 0

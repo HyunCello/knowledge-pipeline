@@ -22,6 +22,7 @@ func registerSearchTool(s *server.MCPServer, gs store.GraphStore, vs store.Vecto
 		mcp.WithString("query", mcp.Required(), mcp.Description("Search query text")),
 		mcp.WithNumber("top_k", mcp.Description("Maximum number of results to return"), mcp.DefaultNumber(10)),
 		mcp.WithString("mode", mcp.Description("Search mode: all|graph|vector|keyword|community"), mcp.DefaultString("all")),
+		mcp.WithString("query_type", mcp.Description("Query type hint for optimized search: topic (default, 3-way RRF)|entity (graph 1-hop priority)|conversation (vector priority)|person (graph person priority)|who (use who_knows instead)"), mcp.DefaultString("topic")),
 		mcp.WithNumber("depth", mcp.Description("Graph traversal depth (1 or 2)"), mcp.DefaultNumber(1)),
 		mcp.WithBoolean("rerank", mcp.Description("Apply LLM-based reranking of merged results"), mcp.DefaultBool(false)),
 		mcp.WithString("group_id", mcp.Description("Agent namespace for graph isolation (default: \"default\")"), mcp.DefaultString("default")),
@@ -33,9 +34,27 @@ func registerSearchTool(s *server.MCPServer, gs store.GraphStore, vs store.Vecto
 		}
 		topK := req.GetInt("top_k", 10)
 		mode := req.GetString("mode", "all")
+		queryType := req.GetString("query_type", "topic")
 		depth := req.GetInt("depth", 1)
 		rerank := req.GetBool("rerank", false)
 		groupID := req.GetString("group_id", "default")
+
+		// Query type → mode mapping
+		switch queryType {
+		case "entity":
+			mode = "graph"
+			depth = 1
+		case "conversation":
+			mode = "vector"
+		case "person":
+			mode = "graph"
+			depth = 1
+		case "who":
+			// Redirect to who_knows logic
+			mode = "graph"
+			depth = 1
+			topK = topK * 3
+		}
 		// include_historical은 현재 temporal 필터가 Neo4j 쿼리에 내장되어 있으므로
 		// 향후 확장을 위해 파라미터로만 받는다 (현재는 기본값 false 적용).
 
@@ -425,4 +444,95 @@ func formatGetContextDetailed(q string, r *model.QueryResult, hops []hopInfo) st
 		fmt.Fprintf(&b, "(no 1-hop relations found)\n")
 	}
 	return b.String()
+}
+
+// registerWhoKnowsTool registers the `who_knows` tool: find people who know about a topic.
+func registerWhoKnowsTool(s *server.MCPServer, gs store.GraphStore) {
+	s.AddTool(mcp.NewTool("who_knows",
+		mcp.WithDescription("Find people who are knowledgeable about a given topic. Searches the knowledge graph for entities matching the topic, then finds person nodes connected to those entities. Returns a ranked list of people with their relevance scores and relationship types."),
+		mcp.WithString("topic", mcp.Required(), mcp.Description("Topic/entity name to find experts for")),
+		mcp.WithNumber("top_k", mcp.Description("Maximum number of people to return"), mcp.DefaultNumber(10)),
+		mcp.WithString("group_id", mcp.Description("Agent namespace"), mcp.DefaultString("default")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		topic := req.GetString("topic", "")
+		if topic == "" {
+			return mcp.NewToolResultError("topic is required"), nil
+		}
+		topK := req.GetInt("top_k", 10)
+		groupID := req.GetString("group_id", "default")
+
+		restore := withGroupID(gs, groupID)
+		defer restore()
+
+		hops, err := gs.Search1Hop(topic, "", topK*3)
+		if err != nil {
+			node, err2 := gs.GetNodeByDescription(topic)
+			if err2 != nil || node == nil {
+				return mcp.NewToolResultError(fmt.Sprintf("no entities found for topic %q", topic)), nil
+			}
+			hops, err = gs.Search1Hop(node.NodeID, "", topK*3)
+			if err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("search failed: %v", err)), nil
+			}
+		}
+
+		type personInfo struct {
+			name      string
+			relevance int
+			relations map[string]bool
+		}
+		people := make(map[string]*personInfo)
+
+		for _, hop := range hops {
+			if hop.Type == "person" {
+				if _, ok := people[hop.NodeID]; !ok {
+					people[hop.NodeID] = &personInfo{
+						name:      hop.Description,
+						relations: make(map[string]bool),
+					}
+				}
+				people[hop.NodeID].relevance++
+				people[hop.NodeID].relations[hop.Relation] = true
+			}
+		}
+
+		type rankedPerson struct {
+			name      string
+			relevance int
+			relations []string
+		}
+		var ranked []rankedPerson
+		for _, p := range people {
+			rels := make([]string, 0, len(p.relations))
+			for r := range p.relations {
+				rels = append(rels, r)
+			}
+			ranked = append(ranked, rankedPerson{p.name, p.relevance, rels})
+		}
+		for i := 0; i < len(ranked); i++ {
+			for j := i + 1; j < len(ranked); j++ {
+				if ranked[j].relevance > ranked[i].relevance {
+					ranked[i], ranked[j] = ranked[j], ranked[i]
+				}
+			}
+		}
+		if len(ranked) > topK {
+			ranked = ranked[:topK]
+		}
+
+		var b strings.Builder
+		if len(ranked) == 0 {
+			fmt.Fprintf(&b, "No people found connected to %q\n", topic)
+		} else {
+			fmt.Fprintf(&b, "People who know about %q (top %d):\n\n", topic, len(ranked))
+			for i, p := range ranked {
+				fmt.Fprintf(&b, "%d. %s (relevance: %d", i+1, p.name, p.relevance)
+				if len(p.relations) > 0 {
+					fmt.Fprintf(&b, ", relations: %s", strings.Join(p.relations, ", "))
+				}
+				fmt.Fprintf(&b, ")\n")
+			}
+		}
+		return mcp.NewToolResultText(b.String()), nil
+	})
 }

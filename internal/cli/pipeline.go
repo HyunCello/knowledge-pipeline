@@ -38,6 +38,7 @@ func NewPipeline(dbPath string, chunker chunk.SourceChunker) (*ingest.IngestPipe
 		llm := extract.NewLLMExtractor(cfg.LLM.APIBase, cfg.LLM.Model, cfg.LLM.APIKey)
 		kiwi := extract.NewKiwiExtractor(cfg.NER.KiwiURL)
 		hybrid := extract.NewHybridExtractor(pe, llm, kiwi)
+		hybrid.SetDisable2ndLLM(cfg.NER.Disable2ndLLM)
 		ner = ingest.NewHybridEntityRelationAdapter(hybrid)
 	}
 

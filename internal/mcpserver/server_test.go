@@ -89,6 +89,7 @@ func (m *mcpMockGraphStore) SetWatermark(source, resourceID, watermark string) e
 	return nil
 }
 func (m *mcpMockGraphStore) Close() error { return nil }
+func (m *mcpMockGraphStore) DeleteNode(nodeID string) error { return nil }
 
 type mcpMockVectorStore struct{}
 

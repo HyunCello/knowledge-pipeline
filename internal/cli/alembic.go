@@ -6,16 +6,19 @@ import (
 	"os"
 
 	"github.com/hyuncello/kg/config"
+	"github.com/hyuncello/kg/internal/consolidate"
 	"github.com/hyuncello/kg/internal/extract"
 	"github.com/hyuncello/kg/internal/model"
-	"github.com/spf13/cobra"
+	"github.com/hyuncello/kg/internal/store"
 	"github.com/hyuncello/kg/internal/storeinit"
+	"github.com/spf13/cobra"
 )
 
 func NewAlembicCmd() *cobra.Command {
 	var (
-		flagJSON   bool
-		flagDBPath string
+		flagJSON        bool
+		flagDBPath      string
+		flagNoConsolidate bool
 	)
 
 	cmd := &cobra.Command{
@@ -23,7 +26,9 @@ func NewAlembicCmd() *cobra.Command {
 		Short: "Extract entities+relations from conversation and insert into KG",
 		Long: `NER+LLM hybrid: NER (GLiNER+Kiwi, local) extracts entity hints,
 then LLM (1 call) extracts entities AND relations using NER hints.
-Upserts results into Neo4j (or DuckDB fallback).`,
+Upserts results into Neo4j (or DuckDB fallback).
+After upsert, runs lightweight consolidation: near-dup merge + contradiction
+detection on entities that already exist in the KG (Hindsight-style reflect).`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := args[0]
@@ -66,8 +71,22 @@ Upserts results into Neo4j (or DuckDB fallback).`,
 			}
 			defer cleanup()
 
+			// Build consolidator (Hindsight-style reflect) unless disabled
+			var consolidator *consolidate.Consolidator
+			if !flagNoConsolidate && cfg.LLM.APIBase != "" {
+				consolidateCfg := consolidate.DefaultConfig()
+				consolidateCfg.EmbedAPIBase = cfg.Embedding.APIBase
+				consolidateCfg.EmbedModel = cfg.Embedding.Model
+				consolidateCfg.EmbedAPIKey = cfg.Embedding.APIKey
+				consolidateCfg.LLMAPIBase = cfg.LLM.APIBase
+				consolidateCfg.LLMModel = cfg.LLM.Model
+				consolidateCfg.LLMAPIKey = cfg.LLM.APIKey
+				consolidator = consolidate.NewConsolidator(consolidateCfg)
+			}
+
 			inserted := 0
 			updated := 0
+			consolidated := 0
 			for _, e := range extResult.Entities {
 				node := &model.Node{
 					NodeID:      e.Name,
@@ -88,6 +107,22 @@ Upserts results into Neo4j (or DuckDB fallback).`,
 					inserted++
 				} else {
 					updated++
+				}
+
+				// Step 2.5: Epistemic label — classify by provenance (Hindsight 4-network)
+				// hermes = agent's own experience → :Fact
+				if ss, ok := gs.(store.SearchStore); ok {
+					_ = ss.SetEpistemicLabel(node.NodeID, "Fact")
+				}
+
+				// Step 2.6: Lightweight consolidation — near-dup merge + contradiction detection
+				// Only runs on first insert (created==true) to avoid repeated LLM calls
+				if consolidator != nil && created {
+					// Find existing nodes with the same canonical name and consolidate
+					if ss, ok := gs.(store.SearchStore); ok {
+						consolidator.ConsolidateEntity(ss, node, created)
+						consolidated++
+					}
 				}
 			}
 
@@ -119,18 +154,19 @@ Upserts results into Neo4j (or DuckDB fallback).`,
 				enc := json.NewEncoder(os.Stdout)
 				enc.SetIndent("", "  ")
 				return enc.Encode(map[string]any{
-					"extracted": len(extResult.Entities),
-					"inserted":  inserted,
-					"updated":   updated,
-					"edges":     edgesUpserted,
-					"method":    "lightrag",
-					"entities":  extResult.Entities,
-					"relations": extResult.Relations,
+					"extracted":    len(extResult.Entities),
+					"inserted":     inserted,
+					"updated":      updated,
+					"edges":        edgesUpserted,
+					"consolidated": consolidated,
+					"method":       "lightrag",
+					"entities":     extResult.Entities,
+					"relations":    extResult.Relations,
 				})
 			}
 
-			fmt.Printf("alembic: extracted %d → inserted %d, updated %d, edges %d (method=hybrid)\n",
-				len(extResult.Entities), inserted, updated, edgesUpserted)
+			fmt.Printf("alembic: extracted %d → inserted %d, updated %d, edges %d, consolidated %d (method=hybrid)\n",
+				len(extResult.Entities), inserted, updated, edgesUpserted, consolidated)
 			for i, e := range extResult.Entities {
 				fmt.Printf("%d. [%s] %s — %s\n", i+1, e.Type, e.Name, e.Description)
 			}
@@ -145,6 +181,7 @@ Upserts results into Neo4j (or DuckDB fallback).`,
 	}
 	cmd.Flags().BoolVar(&flagJSON, "json", false, "Output as JSON to stdout")
 	cmd.Flags().StringVar(&flagDBPath, "db", "", "Override DuckDB path")
+	cmd.Flags().BoolVar(&flagNoConsolidate, "no-consolidate", false, "Disable consolidation (near-dup merge + contradiction detection)")
 
 	return cmd
 }

@@ -140,6 +140,7 @@ func NewMCPServer(gs store.GraphStore, vs store.VectorStore, cfg *config.Config)
 	registerGetNodeTool(s, gs)
 	registerHopTool(s, gs)
 	registerStatsTool(s, gs)
+	registerWhoKnowsTool(s, gs)       // 신규: 전문가 매핑
 	registerCreateNodeTool(s, gs)      // 신규: 엔티티 생성
 	registerCreateEdgeTool(s, gs)      // 신규: 관계 생성
 	registerAddObservationTool(s, gs)  // 신규: 관찰 추가

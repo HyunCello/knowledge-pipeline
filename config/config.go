@@ -20,6 +20,16 @@ type Config struct {
 	TemplatesDir string       `yaml:"templates_dir"`
 	Neo4j        Neo4jCfg     `yaml:"neo4j"`
 	Resolver     ResolverCfg  `yaml:"resolver"`
+	Reranker      RerankerCfg  `yaml:"reranker"`
+}
+
+// RerankerCfg configures the cross-encoder reranker (bge-reranker-v2-m3).
+// When ServerURL is set and the server is available, the pipeline uses
+// cross-encoder reranking (Hindsight §4.2.4). Falls back to LLM reranker
+// or RRF order when unavailable.
+type RerankerCfg struct {
+	ServerURL string `yaml:"server_url"` // e.g., "http://localhost:9997"
+	Enabled   bool   `yaml:"enabled"`    // default: false (opt-in)
 }
 
 // Neo4jCfg configures the Neo4j connection (optional — when URI is set, the
@@ -55,6 +65,10 @@ type NERCfg struct {
 	GlinerURL   string `yaml:"gliner_url"`
 	KiwiURL     string `yaml:"kiwi_url"`
 	Concurrency int    `yaml:"concurrency"` // parallel LLM extraction goroutines (default: 4)
+	// Disable2ndLLM disables the 2nd LLM judgment (Kiwi POS + async judge).
+	// When true, only the 1st LLM call + prompt self-filtering is used.
+	// Set in config: ner.disable_2nd_llm: true
+	Disable2ndLLM bool `yaml:"disable_2nd_llm"`
 }
 
 // ResolverCfg configures the entity resolution pipeline.

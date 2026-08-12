@@ -7,6 +7,24 @@ import (
 	"github.com/hyuncello/kg/internal/store"
 )
 
+// epistemicLabelFromSource maps a source provenance to an epistemic label.
+// Used to populate search result metadata with epistemic classification.
+//
+// Mapping (Hindsight 4-network, arxiv 2512.12818 §3.1):
+//   - slack, linear, hermes → "fact" (extracted from source)
+//   - llm, ner → "inference" (LLM-inferred)
+//   - "" → "" (unknown)
+func epistemicLabelFromSource(source string) string {
+	switch source {
+	case "slack", "linear", "hermes", "notion", "rss", "slack_image":
+		return "fact"
+	case "llm", "ner":
+		return "inference"
+	default:
+		return ""
+	}
+}
+
 // GraphSearch searches the knowledge graph by finding matching nodes
 // and their 1-hop and 2-hop neighbors via edges.
 func GraphSearch(gs store.GraphStore, query string, topK int) ([]model.SearchResult, error) {
@@ -78,16 +96,19 @@ func graphSearchDirect(ss store.SearchStore, keywords []string, topK int) ([]mod
 		if score == 0 {
 			score = n.Confidence
 		}
+		// Determine epistemic label from source provenance
+		epistemic := epistemicLabelFromSource(n.Source)
 		r := model.SearchResult{
 			DocID:   n.ID,
 			Content: fmt.Sprintf("[%s] %s", n.Type, n.Description),
 			Score:   score,
 			Source:  "graph",
 			Metadata: map[string]any{
-				"node_id":  n.ID,
-				"type":     n.Type,
-				"category": n.Category,
-				"source":   n.Source,
+				"node_id":   n.ID,
+				"type":      n.Type,
+				"category":  n.Category,
+				"source":    n.Source,
+				"epistemic": epistemic,
 			},
 		}
 		resultMap[n.ID] = &r
@@ -127,12 +148,36 @@ func graphSearchDirect(ss store.SearchStore, keywords []string, topK int) ([]mod
 			srcLabel := resolveLabel(edge.SourceID)
 			tgtLabel := resolveLabel(edge.TargetID)
 
+			// Trust-aware scoring: combine weight with confidence and provenance.
+			// - slack_ingest (extracted): trust boost +0.3
+			// - llm (inferred): trust based on confidence
+			// - hermes: trust boost +0.2
+			trustScore := edge.Weight
+			if trustScore == 0 {
+				trustScore = 0.5 // default neutral
+			}
+			switch edge.CreatedBy {
+			case "slack_ingest":
+				trustScore += 0.3 // extracted from source — high trust
+			case "hermes":
+				trustScore += 0.2
+			case "llm":
+				// inferred — scale by confidence
+				if edge.Confidence > 0 {
+					trustScore *= edge.Confidence
+				}
+			}
+			// Clamp to [0, 1.5]
+			if trustScore > 1.5 {
+				trustScore = 1.5
+			}
+
 			edgeKey := "edge:" + edge.EdgeID
 			if _, exists := resultMap[edgeKey]; !exists {
 				r := model.SearchResult{
 					DocID:   edgeKey,
 					Content: fmt.Sprintf("%s —[%s]→ %s | %s", srcLabel, edge.Relation, tgtLabel, edge.Description),
-					Score:   edge.Weight,
+					Score:   trustScore,
 					Source:  "graph",
 					Metadata: map[string]any{
 						"edge_id":     edge.EdgeID,
@@ -141,6 +186,9 @@ func graphSearchDirect(ss store.SearchStore, keywords []string, topK int) ([]mod
 						"relation":    edge.Relation,
 						"category":    edge.Category,
 						"neighbor_id": neighborID,
+						"confidence":  edge.Confidence,
+						"created_by":  edge.CreatedBy,
+						"trust":       edge.CreatedBy == "slack_ingest" || edge.CreatedBy == "hermes",
 					},
 				}
 				resultMap[edgeKey] = &r
@@ -148,22 +196,74 @@ func graphSearchDirect(ss store.SearchStore, keywords []string, topK int) ([]mod
 		}
 	}
 
-	// Convert to sorted slice
-	results := make([]model.SearchResult, 0, len(resultMap))
+	// Convert to sorted slice — nodes and edges separately
+	// Nodes get fulltext BM25 scores (typically 4-6), edges get trust scores (0-1.5).
+	// If we sort them together, nodes always dominate and edges get cut off.
+	// Solution: return topK nodes AND topK edges, interleaved by score ratio.
+	nodeResults := make([]model.SearchResult, 0)
+	edgeResults := make([]model.SearchResult, 0)
 	for _, r := range resultMap {
-		results = append(results, *r)
-	}
-
-	// Sort by score descending (simple insertion sort for small lists)
-	for i := 1; i < len(results); i++ {
-		for j := i; j > 0 && results[j].Score > results[j-1].Score; j-- {
-			results[j], results[j-1] = results[j-1], results[j]
+		if len(r.DocID) >= 5 && r.DocID[:5] == "edge:" {
+			edgeResults = append(edgeResults, *r)
+		} else {
+			nodeResults = append(nodeResults, *r)
 		}
 	}
 
-	if len(results) > topK {
-		results = results[:topK]
+	// Sort each by score descending
+	sortByScore(nodeResults)
+	sortByScore(edgeResults)
+
+	// Trim each to topK (but reserve half for edges so both appear)
+	halfK := topK
+	if topK >= 4 {
+		halfK = topK / 2
 	}
+	if len(nodeResults) > halfK {
+		nodeResults = nodeResults[:halfK]
+	}
+	if len(edgeResults) > halfK {
+		edgeResults = edgeResults[:halfK]
+	}
+
+	// Normalize scores: node BM25 scores (4-6) and edge trust scores (0-1.5)
+	// are in completely different ranges. Normalize each to 0-1 so they're
+	// comparable and topK truncation includes both.
+	if len(nodeResults) > 1 {
+		minN := nodeResults[len(nodeResults)-1].Score
+		maxN := nodeResults[0].Score
+		rangeN := maxN - minN
+		if rangeN < 0.001 {
+			rangeN = 0.001
+		}
+		for i := range nodeResults {
+			nodeResults[i].Score = (nodeResults[i].Score - minN) / rangeN
+		}
+	} else if len(nodeResults) == 1 {
+		nodeResults[0].Score = 1.0
+	}
+	if len(edgeResults) > 1 {
+		minE := edgeResults[len(edgeResults)-1].Score
+		maxE := edgeResults[0].Score
+		rangeE := maxE - minE
+		if rangeE < 0.001 {
+			rangeE = 0.001
+		}
+		for i := range edgeResults {
+			edgeResults[i].Score = (edgeResults[i].Score - minE) / rangeE
+		}
+	} else if len(edgeResults) == 1 {
+		edgeResults[0].Score = 1.0
+	}
+
+	// Merge: nodes and edges, sorted by normalized score.
+	// Give nodes a slight boost (×1.0) vs edges (×0.9) so nodes rank
+	// slightly higher when scores are equal — nodes are the primary match.
+	for i := range edgeResults {
+		edgeResults[i].Score *= 0.9
+	}
+	results := append(nodeResults, edgeResults...)
+	sortByScore(results)
 
 	return results, nil
 }
@@ -219,6 +319,15 @@ func mergeSearchResults(primary, secondary []model.SearchResult) []model.SearchR
 		}
 	}
 	return primary
+}
+
+// sortByScore sorts search results by score descending (insertion sort).
+func sortByScore(results []model.SearchResult) {
+	for i := 1; i < len(results); i++ {
+		for j := i; j > 0 && results[j].Score > results[j-1].Score; j-- {
+			results[j], results[j-1] = results[j-1], results[j]
+		}
+	}
 }
 
 func truncate(s string, n int) string {

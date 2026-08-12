@@ -53,17 +53,17 @@ func TestRRF_MultipleLists(t *testing.T) {
 	}
 
 	// "y" appears in both graph (rank 1) and vector (rank 0), so it should rank highest
-	// graph weight=0.4, rank=1: 0.4/(60+1+1) = 0.4/62
-	// vector weight=0.4, rank=0: 0.4/(60+0+1) = 0.4/61
-	// total for y ≈ 0.4/62 + 0.4/61
+	// graph weight=0.25, rank=1: 0.25/(60+1+1) = 0.25/62
+	// vector weight=0.25, rank=0: 0.25/(60+0+1) = 0.25/61
+	// total for y ≈ 0.25/62 + 0.25/61
 	//
 	// "z" appears in vector (rank 1) and keyword (rank 0):
-	// vector weight=0.4, rank=1: 0.4/62
-	// keyword weight=0.2, rank=0: 0.2/61
-	// total for z ≈ 0.4/62 + 0.2/61
+	// vector weight=0.25, rank=1: 0.25/62
+	// keyword weight=0.15, rank=0: 0.15/61
+	// total for z ≈ 0.25/62 + 0.15/61
 	//
 	// "x" appears only in graph (rank 0):
-	// graph weight=0.4, rank=0: 0.4/61
+	// graph weight=0.25, rank=0: 0.25/61
 	//
 	// y > z > x
 	if results[0].DocID != "y" {
@@ -79,8 +79,9 @@ func TestRRF_MultipleLists(t *testing.T) {
 }
 
 func TestRRF_Weighted(t *testing.T) {
-	// Verify that graph=0.4, vector=0.4, keyword=0.2 weights are applied correctly.
+	// Verify that source weights are applied correctly.
 	// A document appearing only in keyword should score lower than one in graph at same rank.
+	// Current weights: graph=0.25, vector=0.25, keyword=0.15, temporal=0.35
 	lists := [][]model.SearchResult{
 		// graph: doc "g" at rank 0
 		{
@@ -97,7 +98,7 @@ func TestRRF_Weighted(t *testing.T) {
 		t.Fatalf("expected 2 results, got %d", len(results))
 	}
 
-	// Both at rank 0, k=60: graph RRF = 0.4/61 ≈ 0.006557, keyword RRF = 0.2/61 ≈ 0.003279
+	// Both at rank 0, k=60: graph RRF = 0.25/61, keyword RRF = 0.15/61
 	// graph should score higher than keyword
 	graphScore := -1.0
 	keywordScore := -1.0
@@ -115,8 +116,8 @@ func TestRRF_Weighted(t *testing.T) {
 	}
 
 	// Verify exact values
-	expectedGraph := 0.4 / float64(60+0+1)
-	expectedKeyword := 0.2 / float64(60+0+1)
+	expectedGraph := 0.25 / float64(60+0+1)
+	expectedKeyword := 0.15 / float64(60+0+1)
 	if math.Abs(graphScore-expectedGraph) > 1e-9 {
 		t.Errorf("graph RRF score = %.10f, want %.10f", graphScore, expectedGraph)
 	}

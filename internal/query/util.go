@@ -18,6 +18,10 @@ func extractKeywords(query string) []string {
 		p = strings.TrimSpace(p)
 		if len(p) >= 2 {
 			keywords = append(keywords, p)
+		} else if len(p) == 1 && unicode.IsDigit([]rune(p)[0]) {
+			// Single-digit tokens (e.g., "5" in "ALICE 5") are meaningful
+			// for version numbers — keep them.
+			keywords = append(keywords, p)
 		}
 	}
 

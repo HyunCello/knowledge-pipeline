@@ -2,11 +2,16 @@ package query
 
 import "github.com/hyuncello/kg/internal/model"
 
-// Source weights for RRF — graph and vector are primary, keyword is supplementary.
+// Source weights for RRF — graph and vector are primary, keyword is supplementary,
+// temporal is a specialized channel (only active for time-aware queries).
+// Temporal gets a higher weight because it provides precise time-range filtering
+// that other channels cannot — when a user asks "작년에", temporal results are
+// the most relevant.
 var sourceWeights = map[string]float64{
-	"graph":   0.4,
-	"vector":  0.4,
-	"keyword": 0.2,
+	"graph":    0.25,
+	"vector":   0.25,
+	"keyword":  0.15,
+	"temporal": 0.35,
 }
 
 // RRFMerge combines multiple ranked result lists using weighted Reciprocal Rank Fusion.

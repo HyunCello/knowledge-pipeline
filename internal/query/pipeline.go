@@ -13,14 +13,15 @@ import (
 type PipelineMode string
 
 const (
-	ModeAll      PipelineMode = "all"
-	ModeGraph    PipelineMode = "graph"
-	ModeVector   PipelineMode = "vector"
-	ModeKeyword  PipelineMode = "keyword"
+	ModeAll       PipelineMode = "all"
+	ModeGraph     PipelineMode = "graph"
+	ModeVector    PipelineMode = "vector"
+	ModeKeyword   PipelineMode = "keyword"
 	ModeCommunity PipelineMode = "community"
+	ModeTemporal  PipelineMode = "temporal"
 )
 
-// QueryPipeline orchestrates 3-way parallel search + RRF merging.
+// QueryPipeline orchestrates 4-way parallel search + RRF merging.
 type QueryPipeline struct {
 	GraphStore  store.GraphStore
 	VectorStore store.VectorStore
@@ -32,6 +33,11 @@ type QueryPipeline struct {
 	// RerankEnabled toggles whether reranking is applied (only meaningful when
 	// a reranker is set). Defaults to true when a reranker is assigned.
 	RerankEnabled bool
+
+	// CrossEncoderReranker, if set, reorders results using a local cross-encoder
+	// model (bge-reranker-v2-m3). Takes priority over the LLM reranker when both
+	// are set and the cross-encoder server is available.
+	crossEncoder *CrossEncoderReranker
 
 	// tokenBudget, if set, trims the final search results to fit within a
 	// token budget before returning from Search.
@@ -69,6 +75,16 @@ func (p *QueryPipeline) SetReranker(r *Reranker) *QueryPipeline {
 	return p
 }
 
+// SetCrossEncoderReranker attaches a cross-encoder reranker (bge-reranker-v2-m3)
+// to the pipeline. When set and available, it takes priority over the LLM
+// reranker. The cross-encoder provides more precise relevance scoring than
+// LLM-based reranking (Hindsight §4.2.4).
+func (p *QueryPipeline) SetCrossEncoderReranker(r *CrossEncoderReranker) *QueryPipeline {
+	p.crossEncoder = r
+	p.RerankEnabled = true
+	return p
+}
+
 // SetTokenBudget attaches a TokenBudget to the pipeline. When set, the
 // pipeline will trim the final search results to fit within the token
 // budget before returning from Search.
@@ -77,19 +93,25 @@ func (p *QueryPipeline) SetTokenBudget(b *TokenBudget) *QueryPipeline {
 	return p
 }
 
-// Search executes the KG²RAG pipeline: 3-way parallel search → RRF merge.
+// Search executes the KG²RAG pipeline: 4-way parallel search → RRF merge.
+// The 4th channel (temporal) is only activated when the query contains a
+// temporal expression (e.g., "작년", "7월", "최근", "last year").
 func (p *QueryPipeline) Search(query string, topK int) (*model.QueryResult, error) {
 	result := &model.QueryResult{
 		SearchOnly: true,
 	}
 
 	var (
-		graphResults   []model.SearchResult
-		vectorResults  []model.SearchResult
-		keywordResults []model.SearchResult
-		graphErr       error
-		vectorErr      error
-		keywordErr     error
+		graphResults    []model.SearchResult
+		vectorResults   []model.SearchResult
+		keywordResults  []model.SearchResult
+		communityResults []model.SearchResult
+		temporalResults []model.SearchResult
+		graphErr        error
+		vectorErr       error
+		keywordErr      error
+		communityErr    error
+		temporalFound   bool
 	)
 
 	var wg sync.WaitGroup
@@ -141,8 +163,6 @@ func (p *QueryPipeline) Search(query string, topK int) (*model.QueryResult, erro
 	}
 
 	// Community search
-	var communityResults []model.SearchResult
-	var communityErr error
 	if p.Mode == ModeAll || p.Mode == ModeCommunity {
 		wg.Add(1)
 		go func() {
@@ -157,6 +177,19 @@ func (p *QueryPipeline) Search(query string, topK int) (*model.QueryResult, erro
 			mu.Lock()
 			communityResults = results
 			communityErr = err
+			mu.Unlock()
+		}()
+	}
+
+	// Temporal search (4th channel) — only if query contains a temporal expression
+	if p.Mode == ModeAll || p.Mode == ModeTemporal {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results, found := TemporalSearch(p.GraphStore, query, topK)
+			mu.Lock()
+			temporalResults = results
+			temporalFound = found
 			mu.Unlock()
 		}()
 	}
@@ -181,6 +214,13 @@ func (p *QueryPipeline) Search(query string, topK int) (*model.QueryResult, erro
 		allLists = append(allLists, communityResults)
 		result.CommunityCount = len(communityResults)
 	}
+	if len(temporalResults) > 0 {
+		allLists = append(allLists, temporalResults)
+		result.TemporalCount = len(temporalResults)
+	} else if temporalFound {
+		// Temporal expression was found but no results matched the date range
+		log.Printf("[temporal] expression found but 0 results matched")
+	}
 
 	// RRF merge if multiple sources
 	if len(allLists) > 1 {
@@ -195,15 +235,25 @@ func (p *QueryPipeline) Search(query string, topK int) (*model.QueryResult, erro
 		}
 	}
 
-	// LLM rerank (optional): if a reranker is attached, reorder the merged
-	// results by LLM-judged relevance to the query. Falls back to RRF order
-	// on any failure.
-	if p.reranker != nil && p.RerankEnabled {
-		reranked, err := p.reranker.Rerank(query, result.SearchResults, topK)
+	// Reranking: cross-encoder (bge-reranker-v2-m3) takes priority over LLM reranker.
+	// Cross-encoder provides more precise relevance scoring (Hindsight §4.2.4).
+	// Falls back to LLM reranker, then to RRF order on any failure.
+	reranked := false
+	if p.crossEncoder != nil && p.RerankEnabled && p.crossEncoder.IsAvailable() {
+		rerankedResults, err := p.crossEncoder.Rerank(query, result.SearchResults, topK)
 		if err != nil {
-			log.Printf("[rerank] failed, using RRF order: %v", err)
+			log.Printf("[rerank] cross-encoder failed, trying LLM reranker: %v", err)
 		} else {
-			result.SearchResults = reranked
+			result.SearchResults = rerankedResults
+			reranked = true
+		}
+	}
+	if !reranked && p.reranker != nil && p.RerankEnabled {
+		rerankedResults, err := p.reranker.Rerank(query, result.SearchResults, topK)
+		if err != nil {
+			log.Printf("[rerank] LLM reranker failed, using RRF order: %v", err)
+		} else {
+			result.SearchResults = rerankedResults
 		}
 	}
 

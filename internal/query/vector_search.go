@@ -6,12 +6,22 @@ import (
 )
 
 // VectorSearch performs vector similarity search.
+// Vector results are chunks of source documents, so they are classified as
+// "fact" (extracted from source) in the epistemic framework.
 func VectorSearch(vs store.VectorStore, query string, topK int) ([]model.SearchResult, error) {
 	results, err := vs.Search(query, topK)
 	if err != nil {
 		return nil, err
 	}
-	return mergeByParentWindow(results), nil
+	merged := mergeByParentWindow(results)
+	// Add epistemic label to vector results — chunks are source-extracted facts
+	for i := range merged {
+		if merged[i].Metadata == nil {
+			merged[i].Metadata = make(map[string]any)
+		}
+		merged[i].Metadata["epistemic"] = "fact"
+	}
+	return merged, nil
 }
 
 // VectorSearchByEmbedding performs vector search with a pre-computed embedding.

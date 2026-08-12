@@ -599,6 +599,16 @@ func (s *GraphStore) Close() error {
 	return nil
 }
 
+// DeleteNode removes a node and all its edges by node ID.
+func (s *GraphStore) DeleteNode(nodeID string) error {
+	_, err := s.db.Exec(
+		`DELETE FROM edges WHERE source_id = $1 OR target_id = $1;
+		 DELETE FROM nodes WHERE id = $1`,
+		nodeID,
+	)
+	return err
+}
+
 // GetWatermark returns the last-processed watermark for a source+resource pair.
 // Returns empty string if no watermark exists.
 func (s *GraphStore) GetWatermark(source, resourceID string) (string, error) {

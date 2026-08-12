@@ -31,6 +31,11 @@ type Chunk struct {
 	ContentHash  string    `json:"content_hash,omitempty"`
 	SeenToken    string    `json:"seen_token,omitempty"`
 
+	// ValidFrom is the timestamp when the conversation/content occurred
+	// (not when it was ingested). Used for temporal filtering in search.
+	// Format: Slack TS string (e.g., "1718400000.000100")
+	ValidFrom string `json:"valid_from,omitempty"`
+
 	// References maps display names to source URIs for entity resolution.
 	// Populated by source adapters (e.g., Slack author → slack://user/{id}).
 	// Used by the entity resolver for Tier 0 (exact source URI match).

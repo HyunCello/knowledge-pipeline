@@ -12,6 +12,9 @@ type GraphStore interface {
 	UpsertNode(n *model.Node) (bool, error)
 	UpsertEdge(e *model.Edge) (bool, error)
 
+	// Delete — removes a node and all its edges
+	DeleteNode(nodeID string) error
+
 	// Insert (fails on duplicate)
 	InsertNode(n *model.Node) error
 	InsertEdge(e *model.Edge) error

@@ -50,6 +50,33 @@ type SearchStore interface {
 	// the keywords. Returns up to topK community matches (with members + report).
 	SearchCommunitiesByKeywords(keywords []string, topK int) ([]CommunityMatch, error)
 
+	// --- For temporal_search.go ---
+
+	// SearchNodesByTimeRange finds nodes whose valid_from/valid_to overlap with
+	// the given [start, end] range. Returns up to topK matches, sorted by temporal
+	// proximity to the query range midpoint.
+	SearchNodesByTimeRange(start, end string, topK int) ([]NodeMatch, error)
+
+	// --- For consolidate.go ---
+
+	// FindNodesByName finds nodes matching the given name (exact or alias).
+	// Used by consolidation to find existing nodes for the same entity.
+	FindNodesByName(name string, topK int) ([]NodeMatch, error)
+
+	// UpdateNodeDescription updates the description of a node by ID.
+	// Used by consolidation to merge descriptions.
+	UpdateNodeDescription(nodeID, description string) error
+
+	// SetNodeConflictResolution sets the conflict_resolution and adjusts confidence
+	// on a node where contradictory evidence was found.
+	SetNodeConflictResolution(nodeID, conflictResolution string, newConfidence float64) error
+
+	// --- For epistemic labels (P3) ---
+
+	// SetEpistemicLabel adds an epistemic label (:Fact, :Inference, :Observation)
+	// to a node by ID. Used during ingest to classify nodes by provenance.
+	SetEpistemicLabel(nodeID, label string) error
+
 	// --- For community_report.go ---
 
 	// ClearAndSaveCommunityReports replaces all community reports with the given set.
@@ -79,6 +106,8 @@ type EdgeMatch struct {
 	Description string
 	Category    string
 	Weight      float64
+	Confidence  float64 // LLM confidence (0-1)
+	CreatedBy   string // "llm" | "slack_ingest" | "hermes" — trust provenance
 }
 
 // Hop2Match is a 2-hop traversal match for graph search.

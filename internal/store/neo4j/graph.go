@@ -131,6 +131,20 @@ func (s *GraphStore) Close() error {
 	return nil
 }
 
+// DeleteNode removes a node and all its edges by node ID.
+func (s *GraphStore) DeleteNode(nodeID string) error {
+	if err := s.ensureDriver(); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	_, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity {id: $id}) DETACH DELETE e`,
+		map[string]any{"id": nodeID},
+		neo4j.EagerResultTransformer,
+	)
+	return err
+}
+
 // --- helpers ---
 
 // BatchCreateEntities creates Entity nodes in bulk using UNWIND.
@@ -141,7 +155,8 @@ func (s *GraphStore) BatchCreateEntities(ctx context.Context, batch []map[string
 	}
 	cypher := `UNWIND $batch AS row
 		MERGE (e:Entity {id: row.id})
-		SET e.name = row.name, e.type = row.type, e.description = row.description, e.source = row.source,
+		SET e.name = CASE WHEN row.name <> '' THEN row.name ELSE e.name END,
+		    e.type = row.type, e.description = row.description, e.source = row.source,
 		    e.category = row.category, e.confidence = row.confidence, e.rank = row.rank,
 		    e.created_by = row.created_by, e.source_uri = row.source_uri,
 		    e.valid_from = row.valid_from, e.valid_to = row.valid_to,
@@ -154,33 +169,43 @@ func (s *GraphStore) BatchCreateEntities(ctx context.Context, batch []map[string
 // BatchCreateRelationships creates typed relationships in bulk using UNWIND.
 // Each map must have source_id, target_id, and edge properties.
 // The relationship type is determined by the "relation" field, sanitized to
-// a Neo4j-compatible type name. All relationships also carry a RELATES_TO
-// label for generic traversal queries.
+// a Neo4j-compatible type name and used as the actual relationship type
+// (not just a property on a generic RELATES_TO edge).
 func (s *GraphStore) BatchCreateRelationships(ctx context.Context, batch []map[string]any) error {
 	if len(batch) == 0 {
 		return nil
 	}
-	// Sanitize relation type for each row and group by type
-	// Neo4j requires relationship types to be valid identifiers (alphanumeric + underscore)
-	for _, row := range batch {
+	// Group by sanitized relation type so each type gets its own Cypher query
+	// (Neo4j doesn't support parameterized relationship types in a single UNWIND)
+	typeByRow := make([]string, len(batch))
+	typeGroups := make(map[string][]map[string]any)
+	for i, row := range batch {
 		relation, _ := row["relation"].(string)
 		if relation == "" {
 			relation = "related_to"
 		}
-		row["rel_type"] = sanitizeRelType(relation)
+		rt := sanitizeRelType(relation)
+		typeByRow[i] = rt
+		typeGroups[rt] = append(typeGroups[rt], row)
 	}
-	cypher := `UNWIND $batch AS row
-		MATCH (src:Entity {id: row.source_id}), (tgt:Entity {id: row.target_id})
-		MERGE (src)-[r:RELATES_TO {id: row.id}]->(tgt)
-		SET r.relation = row.relation, r.description = row.description, r.weight = row.weight,
-		    r.source = row.source, r.category = row.category, r.confidence = row.confidence,
-		    r.rank = row.rank, r.created_by = row.created_by, r.source_uri = row.source_uri,
-		    r.valid_from = row.valid_from, r.valid_to = row.valid_to, r.provenance = row.provenance,
-		    r.conflict_resolution = row.conflict_resolution, r.competing = row.competing,
-		    r.rel_type = row.rel_type`
-	_, err := neo4j.ExecuteQuery(ctx, s.driver, cypher,
-		map[string]any{"batch": batch}, neo4j.EagerResultTransformer)
-	return err
+
+	for rt, rows := range typeGroups {
+		cypher := `UNWIND $batch AS row
+			MATCH (src:Entity {id: row.source_id}), (tgt:Entity {id: row.target_id})
+			MERGE (src)-[r:` + rt + ` {id: row.id}]->(tgt)
+			SET r.relation = row.relation, r.description = row.description, r.weight = row.weight,
+			    r.source = row.source, r.category = row.category, r.confidence = row.confidence,
+			    r.rank = row.rank, r.created_by = row.created_by, r.source_uri = row.source_uri,
+			    r.valid_from = row.valid_from, r.valid_to = row.valid_to,
+			    r.provenance = row.provenance, r.conflict_resolution = row.conflict_resolution,
+			    r.competing = row.competing`
+		_, err := neo4j.ExecuteQuery(ctx, s.driver, cypher,
+			map[string]any{"batch": rows}, neo4j.EagerResultTransformer)
+		if err != nil {
+			return fmt.Errorf("neo4j batch create relationships (%s): %w", rt, err)
+		}
+	}
+	return nil
 }
 
 // sanitizeRelType converts a relation string to a Neo4j-compatible relationship type.
@@ -438,7 +463,8 @@ func (s *GraphStore) UpsertNode(n *model.Node) (bool, error) {
 
 	_, err := neo4j.ExecuteQuery(ctx, s.driver,
 		`MERGE (e:Entity {id: $id, group_id: $group_id})
-		 SET e.name = $name, e.type = $type, e.description = $description, e.source = $source,
+		 SET e.name = CASE WHEN $name <> '' THEN $name ELSE e.name END,
+		     e.type = $type, e.description = $description, e.source = $source,
 		     e.category = $category, e.confidence = $confidence, e.rank = $rank,
 		     e.created_by = $created_by,
 		     e.source_uri = CASE WHEN $source_uri <> '' THEN $source_uri ELSE e.source_uri END,
@@ -458,6 +484,10 @@ func (s *GraphStore) UpsertNode(n *model.Node) (bool, error) {
 // UpsertEdge inserts or updates an edge using MERGE. Source and target nodes
 // must already exist.
 //
+// The relationship type is determined by sanitizeRelType(e.Relation) — e.g.,
+// "authored_by" → AUTHORED_BY. This makes edges visible by their semantic
+// type in Neo4j Browser instead of all being RELATES_TO.
+//
 // Temporal 기능: 같은 source+target+relation을 가진 기존 엣지가 있으면
 // 기존 엣지의 valid_to를 현재 시간으로 설정(무효화)한 후 새 엣지를 생성한다.
 // 이를 통해 팩트 변경 시 이전 엣지의 시간적 유효성을 추적할 수 있다.
@@ -468,9 +498,11 @@ func (s *GraphStore) UpsertEdge(e *model.Edge) (bool, error) {
 	}
 	ctx := context.Background()
 	now := time.Now().UTC().Format(time.RFC3339)
-	// Check existence
+	relType := sanitizeRelType(e.Relation)
+
+	// Check existence — match by edge id across all relationship types
 	checkRes, checkErr := neo4j.ExecuteQuery(ctx, s.driver,
-		`MATCH ()-[r:RELATES_TO {id: $id}]->() RETURN r.id AS id LIMIT 1`,
+		`MATCH ()-[r {id: $id}]->() RETURN r.id AS id LIMIT 1`,
 		map[string]any{"id": e.EdgeID},
 		neo4j.EagerResultTransformer,
 	)
@@ -481,8 +513,9 @@ func (s *GraphStore) UpsertEdge(e *model.Edge) (bool, error) {
 
 	// Temporal: 같은 source+target+relation을 가진 기존 엣지 무효화
 	// (valid_to가 비어있거나 NULL인 현재 유효한 엣지만 대상)
+	// relType이 이미 sanitize되었으므로 문자열 인터폴레이션이 안전하다.
 	if _, err := neo4j.ExecuteQuery(ctx, s.driver,
-		`MATCH (s:Entity {id: $source_id})-[r:RELATES_TO]->(t:Entity {id: $target_id})
+		`MATCH (s:Entity {id: $source_id})-[r:`+relType+`]->(t:Entity {id: $target_id})
 		 WHERE r.relation = $relation AND (r.valid_to IS NULL OR r.valid_to = '')
 		 SET r.valid_to = $now`,
 		map[string]any{
@@ -503,21 +536,22 @@ func (s *GraphStore) UpsertEdge(e *model.Edge) (bool, error) {
 		validFrom = now
 	}
 
+	// relType은 sanitizeRelType()에서 [A-Za-z_][A-Za-z0-9_]*만 통과하므로
+	// Cypher 인젝션에 안전하다. 문자열 인터폴레이션으로 관계 타입을 지정.
 	_, err := neo4j.ExecuteQuery(ctx, s.driver,
 		`MATCH (s:Entity {id: $source_id}), (t:Entity {id: $target_id})
-	 MERGE (s)-[r:RELATES_TO {id: $edge_id}]->(t)
-	 SET r.relation = $relation, r.description = $description, r.weight = $weight,
-	     r.source = $source, r.category = $category, r.confidence = $confidence,
-	     r.rank = $rank, r.created_by = $created_by, r.source_uri = $source_uri,
-	     r.valid_from = $valid_from, r.valid_to = $valid_to,
-	     r.provenance = $provenance, r.conflict_resolution = $conflict_resolution,
-	     r.competing = $competing, r.rel_type = $rel_type`,
+		 MERGE (s)-[r:`+relType+` {id: $edge_id}]->(t)
+		 SET r.relation = $relation, r.description = $description, r.weight = $weight,
+		     r.source = $source, r.category = $category, r.confidence = $confidence,
+		     r.rank = $rank, r.created_by = $created_by, r.source_uri = $source_uri,
+		     r.valid_from = $valid_from, r.valid_to = $valid_to,
+		     r.provenance = $provenance, r.conflict_resolution = $conflict_resolution,
+		     r.competing = $competing`,
 		map[string]any{
 			"source_id":           e.SourceID,
 			"target_id":           e.TargetID,
 			"edge_id":             e.EdgeID,
 			"relation":            e.Relation,
-			"rel_type":            sanitizeRelType(e.Relation),
 			"description":         e.Description,
 			"weight":              e.Weight,
 			"source":              e.Source,
@@ -557,11 +591,13 @@ func (s *GraphStore) InsertNode(n *model.Node) error {
 }
 
 // InsertEdge inserts a new edge. Fails if duplicate.
+// Uses sanitizeRelType(e.Relation) as the actual relationship type.
 func (s *GraphStore) InsertEdge(e *model.Edge) error {
 	ctx := context.Background()
+	relType := sanitizeRelType(e.Relation)
 	_, err := neo4j.ExecuteQuery(ctx, s.driver,
 		`MATCH (s:Entity {id: $source_id}), (t:Entity {id: $target_id})
-		 CREATE (s)-[r:RELATES_TO {id: $edge_id, relation: $relation, description: $description,
+		 CREATE (s)-[r:`+relType+` {id: $edge_id, relation: $relation, description: $description,
 		   weight: $weight, source: $source, category: $category, confidence: $confidence,
 		   rank: $rank, created_by: $created_by, source_uri: $source_uri,
 		   valid_from: $valid_from, valid_to: $valid_to, provenance: $provenance,
@@ -611,7 +647,8 @@ func (s *GraphStore) BulkInsertNodes(nodes []model.Node) (int, error) {
 		_, err := neo4j.ExecuteQuery(ctx, s.driver,
 			`UNWIND $rows AS row
 			 MERGE (e:Entity {id: row.id})
-			 SET e.name = row.name, e.type = row.type, e.description = row.description, e.source = row.source,
+			 SET e.name = CASE WHEN row.name <> '' THEN row.name ELSE e.name END,
+			     e.type = row.type, e.description = row.description, e.source = row.source,
 			     e.category = row.category, e.confidence = row.confidence, e.rank = row.rank,
 			     e.created_by = row.created_by, e.source_uri = row.source_uri,
 			     e.valid_from = row.valid_from, e.valid_to = row.valid_to,
@@ -628,6 +665,8 @@ func (s *GraphStore) BulkInsertNodes(nodes []model.Node) (int, error) {
 }
 
 // BulkInsertEdges inserts multiple edges in batches using UNWIND.
+// Groups by sanitized relation type (Neo4j doesn't support parameterized
+// relationship types in a single UNWIND).
 func (s *GraphStore) BulkInsertEdges(edges []model.Edge) (int, error) {
 	if len(edges) == 0 {
 		return 0, nil
@@ -635,51 +674,59 @@ func (s *GraphStore) BulkInsertEdges(edges []model.Edge) (int, error) {
 	ctx := context.Background()
 	const batchSize = 1000
 	inserted := 0
-	for i := 0; i < len(edges); i += batchSize {
-		end := i + batchSize
-		if end > len(edges) {
-			end = len(edges)
+	// Group edges by sanitized relation type
+	typeGroups := make(map[string][]model.Edge)
+	for _, e := range edges {
+		rt := sanitizeRelType(e.Relation)
+		typeGroups[rt] = append(typeGroups[rt], e)
+	}
+	for rt, groupEdges := range typeGroups {
+		for i := 0; i < len(groupEdges); i += batchSize {
+			end := i + batchSize
+			if end > len(groupEdges) {
+				end = len(groupEdges)
+			}
+			batch := groupEdges[i:end]
+			data := make([]map[string]any, 0, len(batch))
+			for _, e := range batch {
+				data = append(data, map[string]any{
+					"source_id":           e.SourceID,
+					"target_id":           e.TargetID,
+					"edge_id":             e.EdgeID,
+					"relation":            e.Relation,
+					"description":         e.Description,
+					"weight":              e.Weight,
+					"source":              e.Source,
+					"category":            e.Category,
+					"confidence":          e.Confidence,
+					"rank":                e.Rank,
+					"created_by":          e.CreatedBy,
+					"source_uri":          e.SourceURI,
+					"valid_from":          e.ValidFrom,
+					"valid_to":            e.ValidTo,
+					"provenance":          e.Provenance,
+					"conflict_resolution": e.ConflictResolution,
+					"competing":           e.Competing,
+				})
+			}
+			_, err := neo4j.ExecuteQuery(ctx, s.driver,
+				`UNWIND $rows AS row
+				 MATCH (s:Entity {id: row.source_id}), (t:Entity {id: row.target_id})
+				 MERGE (s)-[r:`+rt+` {id: row.edge_id}]->(t)
+				 SET r.relation = row.relation, r.description = row.description, r.weight = row.weight,
+				     r.source = row.source, r.category = row.category, r.confidence = row.confidence,
+				     r.rank = row.rank, r.created_by = row.created_by, r.source_uri = row.source_uri,
+				     r.valid_from = row.valid_from, r.valid_to = row.valid_to,
+				     r.provenance = row.provenance, r.conflict_resolution = row.conflict_resolution,
+				     r.competing = row.competing`,
+				map[string]any{"rows": data},
+				neo4j.EagerResultTransformer,
+			)
+			if err != nil {
+				return inserted, fmt.Errorf("neo4j bulk insert edges (%s) batch %d: %w", rt, i, err)
+			}
+			inserted += len(batch)
 		}
-		batch := edges[i:end]
-		data := make([]map[string]any, 0, len(batch))
-		for _, e := range batch {
-			data = append(data, map[string]any{
-				"source_id":           e.SourceID,
-				"target_id":           e.TargetID,
-				"edge_id":             e.EdgeID,
-				"relation":            e.Relation,
-				"description":         e.Description,
-				"weight":              e.Weight,
-				"source":              e.Source,
-				"category":            e.Category,
-				"confidence":          e.Confidence,
-				"rank":                e.Rank,
-				"created_by":          e.CreatedBy,
-				"source_uri":          e.SourceURI,
-				"valid_from":          e.ValidFrom,
-				"valid_to":            e.ValidTo,
-				"provenance":          e.Provenance,
-				"conflict_resolution": e.ConflictResolution,
-				"competing":           e.Competing,
-			})
-		}
-		_, err := neo4j.ExecuteQuery(ctx, s.driver,
-			`UNWIND $rows AS row
-			 MATCH (s:Entity {id: row.source_id}), (t:Entity {id: row.target_id})
-			 MERGE (s)-[r:RELATES_TO {id: row.edge_id}]->(t)
-			 SET r.relation = row.relation, r.description = row.description, r.weight = row.weight,
-			     r.source = row.source, r.category = row.category, r.confidence = row.confidence,
-			     r.rank = row.rank, r.created_by = row.created_by, r.source_uri = row.source_uri,
-			     r.valid_from = row.valid_from, r.valid_to = row.valid_to,
-			     r.provenance = row.provenance, r.conflict_resolution = row.conflict_resolution,
-			     r.competing = row.competing`,
-			map[string]any{"rows": data},
-			neo4j.EagerResultTransformer,
-		)
-		if err != nil {
-			return inserted, fmt.Errorf("neo4j bulk insert edges batch %d: %w", i, err)
-		}
-		inserted += len(batch)
 	}
 	return inserted, nil
 }
@@ -699,7 +746,7 @@ func (s *GraphStore) Search1Hop(input string, relation string, limit int) ([]mod
 	temporalFilter := "(r.valid_to IS NULL OR r.valid_to = '' OR r.valid_to > $now)"
 	params["now"] = time.Now().UTC().Format(time.RFC3339)
 	if relation != "" {
-		cypher = `MATCH (n:Entity {id: $nodeID, group_id: $group_id})-[r:RELATES_TO]-(m:Entity)
+		cypher = `MATCH (n:Entity {id: $nodeID, group_id: $group_id})-[r]-(m:Entity)
 		          WHERE r.relation CONTAINS $relation AND ` + temporalFilter + `
 		          RETURN m.id AS nodeID, m.type AS type, m.description AS description,
 		                 m.source AS source, m.confidence AS confidence,
@@ -708,7 +755,7 @@ func (s *GraphStore) Search1Hop(input string, relation string, limit int) ([]mod
 		          LIMIT $limit`
 		params["relation"] = relation
 	} else {
-		cypher = `MATCH (n:Entity {id: $nodeID, group_id: $group_id})-[r:RELATES_TO]-(m:Entity)
+		cypher = `MATCH (n:Entity {id: $nodeID, group_id: $group_id})-[r]-(m:Entity)
 		          WHERE ` + temporalFilter + `
 		          RETURN m.id AS nodeID, m.type AS type, m.description AS description,
 		                 m.source AS source, m.confidence AS confidence,
@@ -757,7 +804,7 @@ func (s *GraphStore) Search2Hop(input string, relation string, limit int) ([]mod
 	temporalFilter := "(r1.valid_to IS NULL OR r1.valid_to = '' OR r1.valid_to > $now) AND (r2.valid_to IS NULL OR r2.valid_to = '' OR r2.valid_to > $now)"
 	var cypher string
 	if relation != "" {
-		cypher = `MATCH (n1:Entity {id: $nodeID, group_id: $group_id})-[r1:RELATES_TO]-(mid:Entity)-[r2:RELATES_TO]-(n3:Entity)
+		cypher = `MATCH (n1:Entity {id: $nodeID, group_id: $group_id})-[r1]-(mid:Entity)-[r2]-(n3:Entity)
 		          WHERE n3.id <> $nodeID AND (r1.relation CONTAINS $relation OR r2.relation CONTAINS $relation) AND ` + temporalFilter + `
 		          RETURN n3.id AS nodeID, n3.type AS type, n3.description AS description,
 		                 n3.source AS source, n3.confidence AS confidence,
@@ -767,7 +814,7 @@ func (s *GraphStore) Search2Hop(input string, relation string, limit int) ([]mod
 		          LIMIT $limit`
 		params["relation"] = relation
 	} else {
-		cypher = `MATCH (n1:Entity {id: $nodeID, group_id: $group_id})-[r1:RELATES_TO]-(mid:Entity)-[r2:RELATES_TO]-(n3:Entity)
+		cypher = `MATCH (n1:Entity {id: $nodeID, group_id: $group_id})-[r1]-(mid:Entity)-[r2]-(n3:Entity)
 		          WHERE n3.id <> $nodeID AND ` + temporalFilter + `
 		          RETURN n3.id AS nodeID, n3.type AS type, n3.description AS description,
 		                 n3.source AS source, n3.confidence AS confidence,
@@ -819,7 +866,7 @@ func (s *GraphStore) Stats() (*model.GraphStats, error) {
 	}
 	// Edge count
 	if r, err := neo4j.ExecuteQuery(ctx, s.driver,
-		`MATCH ()-[rel:RELATES_TO]->() RETURN count(rel) AS cnt`, nil, neo4j.EagerResultTransformer); err == nil && len(r.Records) > 0 {
+		`MATCH ()-[r]->() RETURN count(r) AS cnt`, nil, neo4j.EagerResultTransformer); err == nil && len(r.Records) > 0 {
 		if v, _, e := neo4j.GetRecordValue[int64](r.Records[0], "cnt"); e == nil {
 			stats.Edges = int(v)
 		}
@@ -845,7 +892,7 @@ func (s *GraphStore) Stats() (*model.GraphStats, error) {
 	}
 	// Source distribution for edges
 	if r, err := neo4j.ExecuteQuery(ctx, s.driver,
-		`MATCH ()-[rel:RELATES_TO]->() WHERE rel.source IS NOT NULL RETURN rel.source AS source, count(rel) AS cnt`,
+		`MATCH ()-[rel]->() WHERE rel.source IS NOT NULL RETURN rel.source AS source, count(rel) AS cnt`,
 		nil, neo4j.EagerResultTransformer); err == nil {
 		stats.SourceDist["edges"] = make(map[string]int)
 		for _, rec := range r.Records {
@@ -933,7 +980,8 @@ func (s *GraphStore) BulkUpsertNodes(nodes []model.Node) (int, error) {
 		_, err := neo4j.ExecuteQuery(ctx, s.driver,
 			`UNWIND $rows AS row
 			 MERGE (e:Entity {id: row.id, group_id: row.group_id})
-			 SET e.name = row.name, e.type = row.type, e.description = row.description, e.source = row.source,
+			 SET e.name = CASE WHEN row.name <> '' THEN row.name ELSE e.name END,
+			     e.type = row.type, e.description = row.description, e.source = row.source,
 			     e.category = row.category, e.confidence = row.confidence, e.rank = row.rank,
 			     e.created_by = row.created_by,
 			     e.source_uri = CASE WHEN row.source_uri <> '' THEN row.source_uri ELSE e.source_uri END,
@@ -954,6 +1002,8 @@ func (s *GraphStore) BulkUpsertNodes(nodes []model.Node) (int, error) {
 
 // BulkUpsertEdges upserts multiple edges in batches using UNWIND + MERGE.
 // Skips temporal invalidation for bulk mode (too expensive per-edge).
+// Groups by sanitized relation type (Neo4j doesn't support parameterized
+// relationship types in a single UNWIND).
 func (s *GraphStore) BulkUpsertEdges(edges []model.Edge) (int, error) {
 	if len(edges) == 0 {
 		return 0, nil
@@ -961,51 +1011,59 @@ func (s *GraphStore) BulkUpsertEdges(edges []model.Edge) (int, error) {
 	ctx := context.Background()
 	const batchSize = 1000
 	upserted := 0
-	for i := 0; i < len(edges); i += batchSize {
-		end := i + batchSize
-		if end > len(edges) {
-			end = len(edges)
+	// Group edges by sanitized relation type
+	typeGroups := make(map[string][]model.Edge)
+	for _, e := range edges {
+		rt := sanitizeRelType(e.Relation)
+		typeGroups[rt] = append(typeGroups[rt], e)
+	}
+	for rt, groupEdges := range typeGroups {
+		for i := 0; i < len(groupEdges); i += batchSize {
+			end := i + batchSize
+			if end > len(groupEdges) {
+				end = len(groupEdges)
+			}
+			batch := groupEdges[i:end]
+			data := make([]map[string]any, 0, len(batch))
+			for _, e := range batch {
+				data = append(data, map[string]any{
+					"source_id":           e.SourceID,
+					"target_id":           e.TargetID,
+					"edge_id":             e.EdgeID,
+					"relation":            e.Relation,
+					"description":         e.Description,
+					"weight":              e.Weight,
+					"source":              e.Source,
+					"category":            e.Category,
+					"confidence":          e.Confidence,
+					"rank":                e.Rank,
+					"created_by":          e.CreatedBy,
+					"source_uri":          e.SourceURI,
+					"valid_from":          e.ValidFrom,
+					"valid_to":            e.ValidTo,
+					"provenance":          e.Provenance,
+					"conflict_resolution": e.ConflictResolution,
+					"competing":           e.Competing,
+				})
+			}
+			_, err := neo4j.ExecuteQuery(ctx, s.driver,
+				`UNWIND $rows AS row
+				 MATCH (s:Entity {id: row.source_id}), (t:Entity {id: row.target_id})
+				 MERGE (s)-[r:`+rt+` {id: row.edge_id}]->(t)
+				 SET r.relation = row.relation, r.description = row.description, r.weight = row.weight,
+				     r.source = row.source, r.category = row.category, r.confidence = row.confidence,
+				     r.rank = row.rank, r.created_by = row.created_by, r.source_uri = row.source_uri,
+				     r.valid_from = row.valid_from, r.valid_to = row.valid_to,
+				     r.provenance = row.provenance, r.conflict_resolution = row.conflict_resolution,
+				     r.competing = row.competing`,
+				map[string]any{"rows": data},
+				neo4j.EagerResultTransformer,
+			)
+			if err != nil {
+				return upserted, fmt.Errorf("neo4j bulk upsert edges (%s) batch %d: %w", rt, i, err)
+			}
+			upserted += len(batch)
 		}
-		batch := edges[i:end]
-		data := make([]map[string]any, 0, len(batch))
-		for _, e := range batch {
-			data = append(data, map[string]any{
-				"source_id":           e.SourceID,
-				"target_id":           e.TargetID,
-				"edge_id":             e.EdgeID,
-				"relation":            e.Relation,
-				"description":         e.Description,
-				"weight":              e.Weight,
-				"source":              e.Source,
-				"category":            e.Category,
-				"confidence":          e.Confidence,
-				"rank":                e.Rank,
-				"created_by":          e.CreatedBy,
-				"source_uri":          e.SourceURI,
-				"valid_from":          e.ValidFrom,
-				"valid_to":            e.ValidTo,
-				"provenance":          e.Provenance,
-				"conflict_resolution": e.ConflictResolution,
-				"competing":           e.Competing,
-			})
-		}
-		_, err := neo4j.ExecuteQuery(ctx, s.driver,
-			`UNWIND $rows AS row
-			 MATCH (s:Entity {id: row.source_id}), (t:Entity {id: row.target_id})
-			 MERGE (s)-[r:RELATES_TO {id: row.edge_id}]->(t)
-			 SET r.relation = row.relation, r.description = row.description, r.weight = row.weight,
-			     r.source = row.source, r.category = row.category, r.confidence = row.confidence,
-			     r.rank = row.rank, r.created_by = row.created_by, r.source_uri = row.source_uri,
-			     r.valid_from = row.valid_from, r.valid_to = row.valid_to,
-			     r.provenance = row.provenance, r.conflict_resolution = row.conflict_resolution,
-			     r.competing = row.competing`,
-			map[string]any{"rows": data},
-			neo4j.EagerResultTransformer,
-		)
-		if err != nil {
-			return upserted, fmt.Errorf("neo4j bulk upsert edges batch %d: %w", i, err)
-		}
-		upserted += len(batch)
 	}
 	return upserted, nil
 }

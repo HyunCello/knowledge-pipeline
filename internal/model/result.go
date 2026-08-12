@@ -9,15 +9,16 @@ type SearchResult struct {
 	Metadata  map[string]any `json:"metadata,omitempty"`
 }
 
-// QueryResult is the combined result from 3-way RRF search.
+// QueryResult is the combined result from 4-way RRF search.
 type QueryResult struct {
-	Answer        string         `json:"answer,omitempty"`
-	SearchResults []SearchResult `json:"search_results"`
-	VectorCount   int            `json:"vector_count"`
-	KGCount       int            `json:"kg_count"`
-	KeywordCount  int            `json:"keyword_count"`
-	CommunityCount int           `json:"community_count"`
-	SearchOnly    bool           `json:"search_only"`
+	Answer         string         `json:"answer,omitempty"`
+	SearchResults  []SearchResult `json:"search_results"`
+	VectorCount    int            `json:"vector_count"`
+	KGCount        int            `json:"kg_count"`
+	KeywordCount   int            `json:"keyword_count"`
+	CommunityCount int            `json:"community_count"`
+	TemporalCount  int            `json:"temporal_count"`
+	SearchOnly     bool           `json:"search_only"`
 	// Non-fatal error messages from individual search modes
 	GraphErr     string `json:"graph_err,omitempty"`
 	VectorErr    string `json:"vector_err,omitempty"`

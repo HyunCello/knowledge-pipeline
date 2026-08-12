@@ -63,11 +63,12 @@ func (s *GraphStore) SearchNodesByKeywords(keywords []string, topK int) ([]store
 func (s *GraphStore) GetNodeEdges(nodeID string, topK int) ([]store.EdgeMatch, error) {
 	ctx := context.Background()
 	cypher := `
-		MATCH (n:Entity {id: $nodeID, group_id: $group_id})-[r:RELATES_TO]-(m:Entity)
+		MATCH (n:Entity {id: $nodeID, group_id: $group_id})-[r]-(m:Entity)
 		WHERE (r.valid_to IS NULL OR r.valid_to = '' OR r.valid_to > $now)
 		RETURN r.id AS edgeID, startNode(r).id AS sourceID, endNode(r).id AS targetID,
 		       r.relation AS relation, r.description AS description,
-		       r.weight AS weight, r.category AS category
+		       r.weight AS weight, r.category AS category,
+		       r.confidence AS confidence, r.created_by AS created_by
 		LIMIT $limit`
 	result, err := neo4j.ExecuteQuery(ctx, s.driver, cypher,
 		map[string]any{"nodeID": nodeID, "limit": topK, "group_id": s.groupIDOrDefault(), "now": time.Now().UTC().Format(time.RFC3339)},
@@ -87,6 +88,10 @@ func (s *GraphStore) GetNodeEdges(nodeID string, topK int) ([]store.EdgeMatch, e
 		if v, _, e := neo4j.GetRecordValue[float64](rec, "weight"); e == nil {
 			m.Weight = v
 		}
+		if v, _, e := neo4j.GetRecordValue[float64](rec, "confidence"); e == nil {
+			m.Confidence = v
+		}
+		m.CreatedBy, _, _ = neo4j.GetRecordValue[string](rec, "created_by")
 		matches = append(matches, m)
 	}
 	return matches, nil
@@ -388,6 +393,206 @@ func (s *GraphStore) SearchCommunitiesByKeywords(keywords []string, topK int) ([
 		matches = append(matches, m)
 	}
 	return matches, nil
+}
+
+// --- For temporal_search.go ---
+
+// SearchNodesByTimeRange finds nodes whose valid_from/valid_to overlap with
+// the given [start, end] range. Uses Cypher range filtering on valid_from/valid_to.
+// group_id로 필터링하여 해당 에이전트 그룹의 노드만 반환한다.
+//
+// Matching logic (Hindsight-style overlap):
+//   node overlaps range if: valid_from <= end AND (valid_to is empty OR valid_to >= start)
+//
+// Scoring: temporal proximity — closer to the query range midpoint = higher score.
+func (s *GraphStore) SearchNodesByTimeRange(start, end string, topK int) ([]store.NodeMatch, error) {
+	if start == "" || end == "" {
+		return nil, nil
+	}
+	ctx := context.Background()
+	// Parse the query range midpoint for proximity scoring
+	queryMid, err := time.Parse("2006-01-02", start)
+	if err != nil {
+		queryMid = time.Now().UTC()
+	}
+	queryMidStr := queryMid.Format("2006-01-02")
+
+	result, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity {group_id: $group_id})
+		 WHERE e.valid_from IS NOT NULL AND e.valid_from <> ''
+		       AND e.valid_from <= $end
+		       AND (e.valid_to IS NULL OR e.valid_to = '' OR e.valid_to >= $start)
+		 RETURN e.id AS id, e.type AS type, e.description AS description,
+		        e.source AS source, e.category AS category, e.confidence AS confidence,
+		        e.valid_from AS valid_from, e.valid_to AS valid_to
+		 ORDER BY
+		   CASE
+		     WHEN e.valid_to IS NULL OR e.valid_to = '' THEN abs(duration.inDays(date($query_mid), date(left(e.valid_from, 10))).days)
+		     ELSE abs(duration.inDays(date($query_mid), date(left(e.valid_from, 10))).days)
+		   END ASC
+		 LIMIT $limit`,
+		map[string]any{
+			"start":      start,
+			"end":        end,
+			"limit":      topK,
+			"group_id":   s.groupIDOrDefault(),
+			"query_mid":  queryMidStr,
+		},
+		neo4j.EagerResultTransformer)
+	if err != nil {
+		return nil, fmt.Errorf("neo4j temporal search: %w", err)
+	}
+	var matches []store.NodeMatch
+	for _, rec := range result.Records {
+		var m store.NodeMatch
+		m.ID, _, _ = neo4j.GetRecordValue[string](rec, "id")
+		m.Type, _, _ = neo4j.GetRecordValue[string](rec, "type")
+		m.Description, _, _ = neo4j.GetRecordValue[string](rec, "description")
+		m.Source, _, _ = neo4j.GetRecordValue[string](rec, "source")
+		m.Category, _, _ = neo4j.GetRecordValue[string](rec, "category")
+		if v, _, e := neo4j.GetRecordValue[float64](rec, "confidence"); e == nil {
+			m.Confidence = v
+		}
+		// Score: inverse temporal proximity (closer = higher)
+		// We'll compute a 0-1 score based on how close valid_from is to query midpoint
+		validFrom, _, _ := neo4j.GetRecordValue[string](rec, "valid_from")
+		if validFrom != "" {
+			// Handle both "YYYY-MM-DD" and "YYYY-MM-DDTHH:MM:SS.###Z" formats
+			datePart := validFrom
+			if len(datePart) > 10 {
+				datePart = datePart[:10]
+			}
+			nodeDate, err := time.Parse("2006-01-02", datePart)
+			if err == nil {
+				daysDiff := queryMid.Sub(nodeDate).Hours() / 24
+				if daysDiff < 0 {
+					daysDiff = -daysDiff
+				}
+				// Score decays with distance: 1.0 at 0 days, 0.5 at 180 days, ~0.1 at 365 days
+				m.Score = 1.0 / (1.0 + daysDiff/180.0)
+			}
+		}
+		matches = append(matches, m)
+	}
+	return matches, nil
+}
+
+// --- For consolidate.go ---
+
+// FindNodesByName finds nodes matching the given name (exact id, name, or alias).
+// Used by consolidation to find existing nodes for the same entity.
+func (s *GraphStore) FindNodesByName(name string, topK int) ([]store.NodeMatch, error) {
+	if name == "" {
+		return nil, nil
+	}
+	ctx := context.Background()
+	result, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity)
+		 WHERE e.group_id = $group_id
+		   AND (e.id = $name OR e.name = $name OR $name IN e.aliases)
+		 RETURN e.id AS id, e.type AS type, e.description AS description,
+		        e.source AS source, e.category AS category, e.confidence AS confidence
+		 LIMIT $limit`,
+		map[string]any{"name": name, "limit": topK, "group_id": s.groupIDOrDefault()},
+		neo4j.EagerResultTransformer)
+	if err != nil {
+		return nil, fmt.Errorf("neo4j find nodes by name: %w", err)
+	}
+	var matches []store.NodeMatch
+	for _, rec := range result.Records {
+		var m store.NodeMatch
+		m.ID, _, _ = neo4j.GetRecordValue[string](rec, "id")
+		m.Type, _, _ = neo4j.GetRecordValue[string](rec, "type")
+		m.Description, _, _ = neo4j.GetRecordValue[string](rec, "description")
+		m.Source, _, _ = neo4j.GetRecordValue[string](rec, "source")
+		m.Category, _, _ = neo4j.GetRecordValue[string](rec, "category")
+		if v, _, e := neo4j.GetRecordValue[float64](rec, "confidence"); e == nil {
+			m.Confidence = v
+		}
+		matches = append(matches, m)
+	}
+	return matches, nil
+}
+
+// UpdateNodeDescription updates the description of a node by ID.
+// Used by consolidation to merge descriptions.
+func (s *GraphStore) UpdateNodeDescription(nodeID, description string) error {
+	ctx := context.Background()
+	_, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity {id: $id, group_id: $group_id})
+		 SET e.description = $description`,
+		map[string]any{"id": nodeID, "description": description, "group_id": s.groupIDOrDefault()},
+		neo4j.EagerResultTransformer)
+	if err != nil {
+		return fmt.Errorf("neo4j update node description: %w", err)
+	}
+	return nil
+}
+
+// SetNodeConflictResolution sets the conflict_resolution and adjusts confidence
+// on a node where contradictory evidence was found.
+func (s *GraphStore) SetNodeConflictResolution(nodeID, conflictResolution string, newConfidence float64) error {
+	ctx := context.Background()
+	_, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity {id: $id, group_id: $group_id})
+		 SET e.conflict_resolution = $conflict_resolution,
+		     e.confidence = $confidence`,
+		map[string]any{
+			"id":                  nodeID,
+			"conflict_resolution": conflictResolution,
+			"confidence":          newConfidence,
+			"group_id":            s.groupIDOrDefault(),
+		},
+		neo4j.EagerResultTransformer)
+	if err != nil {
+		return fmt.Errorf("neo4j set conflict resolution: %w", err)
+	}
+	return nil
+}
+
+// --- For epistemic labels (P3) ---
+
+// SetEpistemicLabel adds an epistemic label (:Fact, :Inference, :Observation)
+// to a node by ID. The label is sanitized to Neo4j's label naming rules
+// (alphanumeric + underscore). Used during ingest to classify nodes by
+// provenance — Hindsight's 4-network epistemic clarity (arxiv 2512.12818, §3.1).
+//
+// Mapping:
+//   - slack_ingest, linear_ingest, hermes → :Fact (extracted from source)
+//   - llm → :Inference (LLM-inferred)
+//   - consolidation result → :Observation (synthesized from multiple facts)
+func (s *GraphStore) SetEpistemicLabel(nodeID, label string) error {
+	if label == "" {
+		return nil
+	}
+	// Sanitize label — Neo4j labels must be alphanumeric + underscore
+	sanitized := sanitizeLabel(label)
+	if sanitized == "" {
+		return fmt.Errorf("invalid epistemic label: %q", label)
+	}
+	ctx := context.Background()
+	_, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (e:Entity {id: $id, group_id: $group_id})
+		 SET e:`+sanitized,
+		map[string]any{"id": nodeID, "group_id": s.groupIDOrDefault()},
+		neo4j.EagerResultTransformer)
+	if err != nil {
+		return fmt.Errorf("neo4j set epistemic label: %w", err)
+	}
+	return nil
+}
+
+// sanitizeLabel ensures a label name is valid for Neo4j (alphanumeric + underscore).
+// Preserves case — Neo4j labels are case-insensitive but we keep the original
+// casing (e.g., "Inference" not "INFERENCE") for consistency with manual labels.
+func sanitizeLabel(label string) string {
+	var b strings.Builder
+	for _, c := range label {
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' {
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
 }
 
 // --- For community_report.go ---

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hyuncello-reranker"
+version = "0.1.0"
+description = "bge-reranker-v2-m3 cross-encoder HTTP server for Hyuncello KG"
+requires-python = ">=3.11"
+dependencies = [
+    "torch==2.2.2",
+    "transformers>=4.40,<5.0",
+]
+
+[project.scripts]
+reranker-server = "hyuncello_reranker.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hyuncello_reranker"]

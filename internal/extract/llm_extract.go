@@ -94,11 +94,12 @@ func (e *LLMExtractor) Extract(text string) (*ExtractResult, error) {
 }
 
 // llmMaxRetries is the maximum number of retry attempts for transient failures.
-const llmMaxRetries = 3
+const llmMaxRetries = 2
 
 // llmMaxTokens is the max output tokens for LLM responses.
-// Entity+relation JSON from long chunks can exceed 1024; 2048 gives headroom.
-const llmMaxTokens = 2048
+// Entity+relation JSON from typical Slack chunks (median 124 chars) rarely exceeds 512 tokens.
+// Reduced from 2048 to 512 for faster responses.
+const llmMaxTokens = 512
 
 // callLLM posts a prompt to the LLM chat-completions endpoint and returns
 // the assistant message content. It uses temperature 0.1.

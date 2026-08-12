@@ -13,6 +13,23 @@ import (
 )
 
 // Extractor extracts entities (nodes+edges) from text via NER pipeline.
+
+// epistemicLabelFor maps a created_by provenance to an epistemic label
+// (Hindsight 4-network, arxiv 2512.12818 §3.1).
+//
+//   - slack_ingest, linear_ingest, hermes → "Fact" (extracted from source)
+//   - llm → "Inference" (LLM-inferred)
+//   - "" → "" (no label)
+func epistemicLabelFor(createdBy string) string {
+	switch createdBy {
+	case "slack_ingest", "linear_ingest", "hermes", "slack_image_ingest":
+		return "Fact"
+	case "llm", "ner":
+		return "Inference"
+	default:
+		return ""
+	}
+}
 type Extractor interface {
 	Extract(ctx context.Context, text string, source string) ([]model.Node, []model.Edge, error)
 }
@@ -35,7 +52,7 @@ type PipelineConfig struct {
 // DefaultPipelineConfig returns sensible defaults.
 func DefaultPipelineConfig() PipelineConfig {
 	return PipelineConfig{
-		EmbedBatchSize: 16,
+		EmbedBatchSize: 4,
 		NERConcurrency: 4,
 	}
 }
@@ -214,9 +231,48 @@ func (p *IngestPipeline) extractAndUpsertKG(ctx context.Context, chunks []model.
 		return 0, 0, nil
 	}
 
+	// Wire up async 2nd LLM judgment drop callback to the GraphStore.
+	// When the background judge determines an entity should be dropped,
+	// it calls this callback to remove the entity from the KG.
+	if adapter, ok := p.NER.(*HybridEntityRelationAdapter); ok {
+		hybrid := adapter.hybrid
+		hybrid.SetDropCallback(func(entityNames []string) {
+			for _, name := range entityNames {
+				// Try to find and delete the entity by name.
+				// This is best-effort — if the entity can't be found, skip silently.
+				node, err := p.GS.GetNodeByDescription(name)
+				if err == nil && node != nil {
+					// Delete the node and its edges via DeleteNode
+					if err := p.GS.DeleteNode(node.NodeID); err != nil {
+						log.Printf("[pipeline] async drop: failed to delete entity %q: %v", name, err)
+					} else {
+						log.Printf("[pipeline] async drop: deleted entity %q (2nd LLM judgment: drop)", name)
+					}
+				}
+			}
+		})
+	}
+
 	concurrency := p.Config.NERConcurrency
 	if concurrency <= 0 {
 		concurrency = 8
+	}
+
+	// Build co-occurrence index from all chunks' extracted entities.
+	// This is used by the resolver's Tier 3 fuzzy matching as the sim_co signal
+	// (Hindsight eq. 2). We do a pre-pass: extract entities from each chunk,
+	// record co-occurrence, then do the main extraction pass.
+	//
+	// However, to avoid double extraction, we record co-occurrence from the
+	// main extraction results instead (post-hoc). The index is built incrementally
+	// as results come in, and the resolver uses it for subsequent chunks.
+	// This means the index is most useful for later chunks in the same batch.
+	coOccurrence := NewCoOccurrenceIndex()
+
+	// Set co-occurrence index on the adapter's resolver for context-aware
+	// fuzzy matching (Hindsight eq. 2, sim_co signal).
+	if adapter, ok := p.NER.(*HybridEntityRelationAdapter); ok {
+		adapter.SetCoOccurrence(coOccurrence)
 	}
 
 	type kgResult struct {
@@ -266,7 +322,11 @@ func (p *IngestPipeline) extractAndUpsertKG(ctx context.Context, chunks []model.
 
 	totalNodes := 0
 	totalEdges := 0
+	processed := 0
+	total := len(chunks)
+	startTime := time.Now()
 	for res := range results {
+		processed++
 		if res.err != nil {
 			log.Printf("[pipeline] KG extraction error: %v", res.err)
 			continue
@@ -276,7 +336,35 @@ func (p *IngestPipeline) extractAndUpsertKG(ctx context.Context, chunks []model.
 				log.Printf("[pipeline] KG node upsert %s: %v", n.NodeID, err)
 			} else {
 				totalNodes++
+				// Epistemic label — classify by provenance (Hindsight 4-network)
+				// slack_ingest/linear_ingest/hermes → :Fact, llm → :Inference
+				label := epistemicLabelFor(n.CreatedBy)
+				if label == "" {
+					if totalNodes <= 10 {
+						log.Printf("[pipeline] epistemic: unknown created_by=%q for %q, no label", n.CreatedBy, n.NodeID)
+					}
+				} else {
+					if ss, ok := p.GS.(store.SearchStore); ok {
+						if err := ss.SetEpistemicLabel(n.NodeID, label); err != nil {
+							log.Printf("[pipeline] epistemic label %q for %q: %v", label, n.NodeID, err)
+						}
+					} else {
+						log.Printf("[pipeline] epistemic: GS does not implement SearchStore (type=%T), skipping label for %q", p.GS, n.NodeID)
+					}
+				}
 			}
+		}
+
+		// Record co-occurrence for this chunk's entities (Hindsight eq. 2, sim_co)
+		// All entity names from the same chunk are recorded as co-occurring.
+		if len(res.nodes) > 1 {
+			names := make([]string, 0, len(res.nodes))
+			for _, n := range res.nodes {
+				if n.Name != "" {
+					names = append(names, n.Name)
+				}
+			}
+			coOccurrence.RecordChunk(names)
 		}
 		for _, e := range res.edges {
 			if _, err := p.GS.UpsertEdge(&e); err != nil {
@@ -284,6 +372,15 @@ func (p *IngestPipeline) extractAndUpsertKG(ctx context.Context, chunks []model.
 			} else {
 				totalEdges++
 			}
+		}
+		// Progress log every 100 chunks
+		if processed%100 == 0 || processed == total {
+			elapsed := time.Since(startTime).Seconds()
+			rate := float64(processed) / elapsed
+			remaining := float64(total-processed) / rate
+			log.Printf("[pipeline] KG progress: %d/%d chunks (%.1f%%), %d nodes, %d edges, %.1f chunks/s, ETA %.0fs",
+				processed, total, float64(processed)*100/float64(total),
+				totalNodes, totalEdges, rate, remaining)
 		}
 	}
 

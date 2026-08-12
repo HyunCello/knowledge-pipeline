@@ -76,6 +76,7 @@ func (m *mockGraphStore) GetWatermark(source, resourceID string) (string, error)
 func (m *mockGraphStore) SetWatermark(source, resourceID, watermark string) error {
 	return nil
 }
+func (m *mockGraphStore) DeleteNode(nodeID string) error { return nil }
 
 type mockVectorStore struct {
 	chunks    []*model.Chunk
@@ -131,6 +132,13 @@ func (m *mockVectorStore) EmbedQuery(text string) ([]float32, error) {
 }
 
 func (m *mockVectorStore) Close() error { return nil }
+func (m *mockVectorStore) SetChunkStatus(chunkID, status string) error { return nil }
+func (m *mockVectorStore) GetChunksByStatus(status string, limit int) ([]string, error) {
+	return nil, nil
+}
+func (m *mockVectorStore) GetChunkContent(chunkID string) (string, error) {
+	return "", nil
+}
 
 // --- Mock NER extractor ---
 

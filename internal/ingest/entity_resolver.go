@@ -66,6 +66,11 @@ type EntityResolver struct {
 	// This is the primary disambiguation mechanism — contextRules (YAML) is fallback.
 	channelActivity *ChannelActivityIndex
 
+	// coOccurrence: tracks entity name co-occurrence within chunks.
+	// Used as the sim_co signal from Hindsight eq. 2 to boost fuzzy matching
+	// when two names appear in similar contexts.
+	coOccurrence *CoOccurrenceIndex
+
 	// decisionLog: records auto-made disambiguation decisions for user review.
 	// Pending decisions need user confirmation. Confirmed decisions are cached
 	// and applied directly. Rejected decisions cause fallback to new node.
@@ -187,6 +192,18 @@ func (r *EntityResolver) SetChannelActivity(idx *ChannelActivityIndex) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.channelActivity = idx
+}
+
+// SetCoOccurrence sets the co-occurrence index for context-aware fuzzy matching.
+// When set, Tier 3 (fuzzy) uses co-occurrence overlap as a boost signal:
+// if a fuzzy candidate has high associate overlap with the query name,
+// the effective matching threshold is lowered (more permissive).
+//
+// This implements the sim_co term from Hindsight eq. 2.
+func (r *EntityResolver) SetCoOccurrence(idx *CoOccurrenceIndex) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.coOccurrence = idx
 }
 
 // SetDecisionLog sets the decision log for recording auto-made disambiguation
@@ -549,6 +566,11 @@ func (r *EntityResolver) ResolveWithContext(name string, ctx *ResolveContext) (c
 
 	// Tier 3: Fuzzy match (JaroWinkler on jamo, entropy-gated)
 	// ONLY for person entities — prevents false positives like "점심"→person
+	//
+	// Co-occurrence boost (Hindsight eq. 2, sim_co): if the query name and
+	// a fuzzy candidate have high associate overlap (appear in similar contexts),
+	// the effective matching threshold is lowered. This allows matching names
+	// that are slightly different in surface form but appear in the same contexts.
 	if isPerson && r.fuzzy != nil && r.normalizer != nil {
 		// Normalize the query name for fuzzy matching
 		queryNorm, _ := r.normalizer.Normalize(name)
@@ -560,21 +582,40 @@ func (r *EntityResolver) ResolveWithContext(name string, ctx *ResolveContext) (c
 		for idxKey := range r.nameIndex {
 			candidates = append(candidates, idxKey)
 		}
+		coOcc := r.coOccurrence
 		r.mu.RUnlock()
 
 		if len(candidates) > 0 {
 			bestMatch, score := r.fuzzy.BestMatch(queryLower, candidates)
-			if bestMatch != "" && score >= r.fuzzy.MinSimilarity {
-				r.mu.RLock()
-				if uris, ok := r.nameIndex[bestMatch]; ok {
-					if len(uris) == 1 {
-						if canonical, ok := r.uriIndex[uris[0]]; ok {
-							r.mu.RUnlock()
-							return canonical, true, 1
-						}
+			if bestMatch != "" {
+				// Co-occurrence boost: if the query name and best match
+				// have high associate overlap, lower the threshold.
+				effectiveThreshold := r.fuzzy.MinSimilarity
+				if coOcc != nil && coOcc.HasAssociates(queryLower) {
+					overlap := coOcc.AssociateOverlap(queryLower, bestMatch)
+					if overlap > 0.3 {
+						// Lower threshold proportionally to overlap
+						// overlap=1.0 → threshold - 0.1
+						// overlap=0.3 → threshold - 0.03
+						boost := overlap * 0.1
+						effectiveThreshold = r.fuzzy.MinSimilarity - boost
+						log.Printf("[resolver] co-occ boost: %q↔%q overlap=%.2f, threshold %.2f→%.2f",
+							queryLower, bestMatch, overlap, r.fuzzy.MinSimilarity, effectiveThreshold)
 					}
 				}
-				r.mu.RUnlock()
+
+				if score >= effectiveThreshold {
+					r.mu.RLock()
+					if uris, ok := r.nameIndex[bestMatch]; ok {
+						if len(uris) == 1 {
+							if canonical, ok := r.uriIndex[uris[0]]; ok {
+								r.mu.RUnlock()
+								return canonical, true, 1
+							}
+						}
+					}
+					r.mu.RUnlock()
+				}
 			}
 		}
 	}

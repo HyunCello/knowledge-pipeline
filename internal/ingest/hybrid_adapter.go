@@ -43,6 +43,14 @@ func (a *HybridEntityRelationAdapter) SetResolver(r *EntityResolver) {
 	a.resolver = r
 }
 
+// SetCoOccurrence sets the co-occurrence index on the resolver for
+// context-aware fuzzy matching (Hindsight eq. 2, sim_co signal).
+func (a *HybridEntityRelationAdapter) SetCoOccurrence(idx *CoOccurrenceIndex) {
+	if a.resolver != nil {
+		a.resolver.SetCoOccurrence(idx)
+	}
+}
+
 // Extract runs NER+LLM hybrid extraction and returns nodes + edges.
 // Implements ingest.Extractor.
 func (a *HybridEntityRelationAdapter) Extract(ctx context.Context, text string, source string) ([]model.Node, []model.Edge, error) {
@@ -62,6 +70,11 @@ func (a *HybridEntityRelationAdapter) ExtractWithContext(ctx context.Context, te
 	for _, e := range result.Entities {
 		entityName := e.Name
 		entityType := e.Type
+
+		// Drop noise entity types entirely — these are almost always LLM over-extraction
+		if entityType == "common_noun" || entityType == "foreign_word" || entityType == "proper_noun" || entityType == "tech" {
+			continue
+		}
 
 		// Strip honorifics from ALL types, not just person
 		if a.resolver != nil && a.resolver.Normalizer() != nil {
@@ -115,6 +128,16 @@ func (a *HybridEntityRelationAdapter) ExtractWithContext(ctx context.Context, te
 			}
 		}
 
+		// Non-person entity normalization: if the resolver didn't find a canonical ID,
+		// normalize the entity name and generate a deterministic UUID.
+		// This prevents fragmentation: "앨리스 4.1", "앨리스4.1", "Alice 4.1" → same node.
+		if nodeID == entityName && ShouldNormalizeEntity(entityType) {
+			normalizedID := DeterministicEntityID(entityName)
+			if normalizedID != entityName && normalizedID != "" {
+				nodeID = normalizedID
+			}
+		}
+
 		nodes = append(nodes, model.Node{
 			NodeID:      nodeID,
 			Name:        entityName,
@@ -143,6 +166,31 @@ func (a *HybridEntityRelationAdapter) ExtractWithContext(ctx context.Context, te
 			}
 			if canonical, ok, _ := a.resolver.ResolveWithContext(r.Object, resolveCtx); ok {
 				objID = canonical
+			}
+		}
+
+		// Non-person entity normalization for edges: if resolver didn't find
+		// a canonical ID, use deterministic entity ID so edges connect to the
+		// same normalized node as the entity nodes above.
+		if subjID == r.Subject && ShouldNormalizeEntity("") {
+			// We don't know the entity type here, but normalization is safe —
+			// person names won't match koreanEnglishMap and will get a
+			// deterministic ID that's different from the resolver's UUID.
+			// However, to avoid breaking person resolution, we only normalize
+			// if the name doesn't look like a Korean person name (2-3 syllables,
+			// all Korean). This is a heuristic — the resolver should have caught
+			// person names already.
+			if !looksLikeKoreanPersonName(r.Subject) {
+				normID := DeterministicEntityID(r.Subject)
+				if normID != r.Subject && normID != "" {
+					subjID = normID
+				}
+			}
+		}
+		if objID == r.Object && !looksLikeKoreanPersonName(r.Object) {
+			normID := DeterministicEntityID(r.Object)
+			if normID != r.Object && normID != "" {
+				objID = normID
 			}
 		}
 

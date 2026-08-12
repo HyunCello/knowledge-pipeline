@@ -15,26 +15,82 @@ import (
 //   1. NER pipeline (GLiNER→Kiwi, local, ~0 cost) → entity candidates (hints)
 //   2. LLM (1st call) → entities + relations, using NER hints
 //   3. Kiwi POS validation: entity names that are all NNG (common nouns) → "suspicious"
-//   4. LLM (2nd call, only if suspicious entities exist) → judge: keep or drop
+//   4. LLM (2nd call, ASYNC) → judge: keep or drop — runs in background,
+//      drops are applied to KG after the chunk is already upserted.
 //
-// This gives NER+LLM accuracy (avg +2.2 entities, +2.0 relations vs LLM-only)
-// while keeping LLM calls at 1 per chunk (2nd call only when needed, with a short prompt).
+// The 2nd LLM call is non-blocking: suspicious entities are sent to a
+// background goroutine pool. The chunk proceeds to KG upsert immediately.
+// When the 2nd LLM returns, dropped entities are removed from the KG.
 type HybridExtractor struct {
 	ner        *PipelineExtractor
 	llm        *LLMExtractor
 	kiwi       *KiwiExtractor // for POS-based post-validation
 	nerTimeout time.Duration  // timeout for NER calls
+	// asyncJudgePool handles 2nd LLM judgments in the background.
+	// Buffered channel + worker goroutines prevent unbounded goroutine growth.
+	judgeCh       chan judgeTask
+	judgeWg       sync.WaitGroup
+	judgeOnce     sync.Once
+	dropCallback  func(entityNames []string) // called from judge workers to remove entities from KG
+	// disable2ndLLM disables the 2nd LLM judgment entirely (Kiwi POS + async judge).
+	// Set via config: ner.disable_2nd_llm: true
+	disable2ndLLM bool
+}
+
+// judgeTask represents a suspicious entity batch for async 2nd LLM judgment.
+type judgeTask struct {
+	entities     []Entity
+	suspicious   map[string]bool
+	originalText string
+	// Callback to remove dropped entities from KG after judgment.
+	// Set by the pipeline before extraction starts.
+	dropCallback func(entityNames []string)
 }
 
 // NewHybridExtractor creates a NER+LLM hybrid extractor.
 // nerURLs: [glinerURL, kiwiURL] — empty strings use defaults.
 func NewHybridExtractor(ner *PipelineExtractor, llm *LLMExtractor, kiwi *KiwiExtractor) *HybridExtractor {
-	return &HybridExtractor{
+	h := &HybridExtractor{
 		ner:        ner,
 		llm:        llm,
 		kiwi:       kiwi,
 		nerTimeout: 10 * time.Second,
 	}
+	h.startJudgeWorkers(1)
+	return h
+}
+
+// startJudgeWorkers launches background goroutines for async 2nd LLM judgment.
+func (h *HybridExtractor) startJudgeWorkers(n int) {
+	h.judgeCh = make(chan judgeTask, 100)
+	for i := 0; i < n; i++ {
+		h.judgeWg.Add(1)
+		go func() {
+			defer h.judgeWg.Done()
+			for task := range h.judgeCh {
+				dropSet := h.llmJudgeSuspicious(task.entities, task.suspicious, task.originalText)
+				if len(dropSet) > 0 && task.dropCallback != nil {
+					names := make([]string, 0, len(dropSet))
+					for name := range dropSet {
+						names = append(names, name)
+					}
+					task.dropCallback(names)
+				}
+			}
+		}()
+	}
+}
+
+// SetDropCallback sets the callback used to remove entities from the KG
+// after async 2nd LLM judgment. Must be called before extraction starts.
+func (h *HybridExtractor) SetDropCallback(cb func(entityNames []string)) {
+	h.dropCallback = cb
+}
+
+// SetDisable2ndLLM disables the 2nd LLM judgment (Kiwi POS + async judge).
+// When true, only the 1st LLM call + prompt self-filtering is used.
+func (h *HybridExtractor) SetDisable2ndLLM(disable bool) {
+	h.disable2ndLLM = disable
 }
 
 func (e *HybridExtractor) Name() string { return "hybrid" }
@@ -50,6 +106,18 @@ func (e *HybridExtractor) ExtractEntitiesAndRelations(text string) (*ExtractResu
 	// NER runs in a goroutine with timeout. If NER fails or times out,
 	// we proceed with LLM-only (graceful degradation).
 	nerEntities := e.runNER(text)
+
+	// --- Phase 1.5: Skip LLM for short chunks with no NER entities ---
+	// Short messages like "ㅋㅋㅋ", "네", "확인했습니다" have no entities.
+	// NER found nothing → LLM won't find anything either. Skip the LLM call.
+	if len(nerEntities) == 0 && len([]rune(text)) < 100 {
+		return &ExtractResult{
+			Entities: nil,
+			Relations: nil,
+			Method:   "hybrid-skip-short",
+			Count:    0,
+		}, nil
+	}
 
 	// --- Phase 2: LLM with NER hints ---
 	var prompt string
@@ -275,10 +343,11 @@ var _ = sync.WaitGroup{}
 
 // kiwiValidate uses Kiwi POS tagger to identify "suspicious" entities —
 // entity names where ALL tokens are NNG (common noun).
-// Suspicious entities are sent to a 2nd LLM call for final judgment.
+// Suspicious entities are sent to a background 2nd LLM call for async judgment.
+// The chunk proceeds immediately — drops are applied later via dropCallback.
 // If Kiwi is not configured or fails, entities pass through unchanged.
 func (e *HybridExtractor) kiwiValidate(entities []Entity, originalText string) []Entity {
-	if e.kiwi == nil || len(entities) == 0 {
+	if e.kiwi == nil || len(entities) == 0 || e.disable2ndLLM {
 		return entities
 	}
 
@@ -309,10 +378,6 @@ func (e *HybridExtractor) kiwiValidate(entities []Entity, originalText string) [
 		allNNG := true
 		hasAnyNoun := false
 		for _, tok := range result.Entities {
-			// Kiwi maps NNP→proper_noun, NNG→common_noun, SL→foreign_word
-			// We check the Source field to determine the original tag
-			// Actually, KiwiExtractor.Extract returns entities with Type field
-			// proper_noun=NNP, common_noun=NNG, foreign_word=SL
 			if tok.Type == "common_noun" {
 				hasAnyNoun = true
 			} else if tok.Type == "proper_noun" || tok.Type == "foreign_word" {
@@ -329,26 +394,50 @@ func (e *HybridExtractor) kiwiValidate(entities []Entity, originalText string) [
 		return entities
 	}
 
-	// 2nd LLM call: ask the LLM to judge only the suspicious entities
-	dropSet := e.llmJudgeSuspicious(entities, suspicious, originalText)
-	if len(dropSet) == 0 {
-		return entities
+	// ASYNC: Send suspicious entities to background judge workers.
+	// The chunk proceeds immediately with all entities intact.
+	// When the 2nd LLM returns, dropped entities are removed from KG via dropCallback.
+	if e.judgeCh != nil {
+		task := judgeTask{
+			entities:     entities,
+			suspicious:   suspicious,
+			originalText: originalText,
+			dropCallback: e.dropCallback,
+		}
+		select {
+		case e.judgeCh <- task:
+			// Successfully queued for async judgment
+		default:
+			// Channel full — fall back to synchronous judgment to avoid losing the task
+			log.Printf("[hybrid] judge channel full, falling back to sync judgment for %d suspicious entities", len(suspicious))
+			dropSet := e.llmJudgeSuspicious(entities, suspicious, originalText)
+			if len(dropSet) > 0 {
+				var filtered []Entity
+				for _, ent := range entities {
+					if !dropSet[strings.TrimSpace(ent.Name)] {
+						filtered = append(filtered, ent)
+					}
+				}
+				log.Printf("[hybrid] sync fallback: dropped %d suspicious common-noun entities", len(entities)-len(filtered))
+				return filtered
+			}
+		}
+	} else {
+		// No judge channel — fall back to synchronous
+		dropSet := e.llmJudgeSuspicious(entities, suspicious, originalText)
+		if len(dropSet) > 0 {
+			var filtered []Entity
+			for _, ent := range entities {
+				if !dropSet[strings.TrimSpace(ent.Name)] {
+					filtered = append(filtered, ent)
+				}
+			}
+			log.Printf("[hybrid] Kiwi+LLM validation: dropped %d suspicious common-noun entities", len(entities)-len(filtered))
+			return filtered
+		}
 	}
 
-	// Filter out dropped entities
-	var filtered []Entity
-	dropped := 0
-	for _, ent := range entities {
-		if dropSet[strings.TrimSpace(ent.Name)] {
-			dropped++
-			continue
-		}
-		filtered = append(filtered, ent)
-	}
-	if dropped > 0 {
-		log.Printf("[hybrid] Kiwi+LLM validation: dropped %d suspicious common-noun entities", dropped)
-	}
-	return filtered
+	return entities
 }
 
 // llmJudgeSuspicious sends suspicious entities to a 2nd LLM call for judgment.

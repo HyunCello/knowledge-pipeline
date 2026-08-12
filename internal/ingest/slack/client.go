@@ -473,3 +473,102 @@ func (c *Client) GetUsersList(ctx context.Context) ([]User, error) {
 
 	return all, nil
 }
+
+// --- File methods ---
+
+// FilesListResponse is the response from files.list.
+type FilesListResponse struct {
+	OK       bool   `json:"ok"`
+	Files    []File `json:"files"`
+	Paging   struct {
+		Page    int `json:"page"`
+		Pages   int `json:"pages"`
+		Total   int `json:"total"`
+		Count   int `json:"count"`
+		PerPage int `json:"per_page"`
+	} `json:"paging"`
+	Error string `json:"error,omitempty"`
+}
+
+// FileInfoResponse is the response from files.info.
+type FileInfoResponse struct {
+	OK   bool   `json:"ok"`
+	File File   `json:"file"`
+	Error string `json:"error,omitempty"`
+}
+
+// GetFiles fetches files with pagination.
+// types: comma-separated file types (e.g. "images", "pdfs", "gdocs")
+// limit: max files per page (0 = default 20)
+// page: page number (1-based)
+// channel: filter by channel ID (empty = all)
+func (c *Client) GetFiles(ctx context.Context, types string, limit int, page int, channel string) (*FilesListResponse, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if page <= 0 {
+		page = 1
+	}
+
+	path := fmt.Sprintf("files.list?limit=%d&page=%d", limit, page)
+	if types != "" {
+		path += "&types=" + types
+	}
+	if channel != "" {
+		path += "&channel=" + channel
+	}
+
+	respBody, err := c.doRequest(ctx, "GET", path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("files.list: %w", err)
+	}
+
+	var result FilesListResponse
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, fmt.Errorf("parse files.list response: %w", err)
+	}
+	if !result.OK {
+		return nil, fmt.Errorf("files.list failed: %s", result.Error)
+	}
+	return &result, nil
+}
+
+// GetFileInfo fetches detailed info for a single file, including shares.
+func (c *Client) GetFileInfo(ctx context.Context, fileID string) (*File, error) {
+	path := fmt.Sprintf("files.info?file=%s", fileID)
+	respBody, err := c.doRequest(ctx, "GET", path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("files.info: %w", err)
+	}
+
+	var result FileInfoResponse
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, fmt.Errorf("parse files.info response: %w", err)
+	}
+	if !result.OK {
+		return nil, fmt.Errorf("files.info failed: %s", result.Error)
+	}
+	return &result.File, nil
+}
+
+// DownloadFile downloads a file from a private URL with authentication.
+// Returns the file content as bytes.
+func (c *Client) DownloadFile(ctx context.Context, downloadURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", downloadURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create download request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.apiToken)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("download file: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("download failed: status %d", resp.StatusCode)
+	}
+
+	return io.ReadAll(resp.Body)
+}

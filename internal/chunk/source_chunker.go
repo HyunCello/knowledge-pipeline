@@ -28,8 +28,8 @@ type SourceChunker interface {
 
 // Parent window constants (ported from katok pattern).
 const (
-	ParentWindowSeconds  = 300 // 5 minutes — gap larger than this starts a new window
-	ParentWindowMaxChars = 3000
+	ParentWindowSeconds  = 600 // 10 minutes — gap larger than this starts a new window
+	ParentWindowMaxChars = 5000
 )
 
 // parentWindow holds a group of docs within a time window.

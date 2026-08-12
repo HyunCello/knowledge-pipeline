@@ -347,7 +347,7 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 		}
 
 		// Conversation windows
-		windows := buildConversationWindows(msgs, cm.ChannelID)
+		windows := buildThreadAwareWindows(msgs, cm.ChannelID)
 		totalConversations += len(windows)
 		totalMessages += len(msgs)
 
@@ -377,7 +377,13 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 				}
 				// Resolve mentions in message text: <@U...> → @realName
 				resolvedText := ResolveMentionText(resolver, msg.Text)
-				sb.WriteString(fmt.Sprintf("[%s] %s", authorName, resolvedText))
+				// Add timestamp prefix for temporal awareness: [2025-03-15 14:30]
+				timePrefix := formatSlackTSToDate(msg.TS)
+				if timePrefix != "" {
+					sb.WriteString(fmt.Sprintf("[%s %s] %s", timePrefix, authorName, resolvedText))
+				} else {
+					sb.WriteString(fmt.Sprintf("[%s] %s", authorName, resolvedText))
+				}
 			}
 
 			sourceURI := fmt.Sprintf("slack://conversation/%s/%s", cm.ChannelID, win[0].TS)
@@ -438,8 +444,68 @@ func (si *Ingester) IngestFromRaw(ctx context.Context, pipeline *ingest.IngestPi
 					"channel":    cm.ChannelName,
 					"source_uri": sourceURI,
 					"references": string(refsJSON),
+					"valid_from": win[0].TS,
 				},
 			})
+
+			// Bursting: if this window is a long thread (15+ messages),
+			// create individual burst chunks for each message.
+			// This preserves individual message context for vector search
+			// while the summary chunk above provides the full conversation.
+			// Only for channel conversations, not DMs (DMs are naturally long).
+			if len(win) >= 15 && !ch.IsIM && !ch.IsMPIM {
+				for bi, msg := range win {
+					if msg.Text == "" || len(msg.Text) < 10 {
+						continue // skip trivial messages
+					}
+					authorName := ""
+					if user, ok := userCache[msg.User]; ok {
+						authorName = user.RealName
+						if authorName == "" {
+							authorName = user.Name
+						}
+					}
+					if authorName == "" {
+						authorName = msg.User
+					}
+					resolvedText := ResolveMentionText(resolver, msg.Text)
+					timePrefix := formatSlackTSToDate(msg.TS)
+					var burstContent string
+					if timePrefix != "" {
+						burstContent = fmt.Sprintf("[채널: %s] [%s %s] %s", cm.ChannelName, timePrefix, authorName, resolvedText)
+					} else {
+						burstContent = fmt.Sprintf("[채널: %s] [%s] %s", cm.ChannelName, authorName, resolvedText)
+					}
+					burstDocID := fmt.Sprintf("slack:burst:%s:%s:%d", cm.ChannelID, win[0].TS, bi)
+					burstRefs := map[string]string{}
+					if msg.User != "" {
+						if user, ok := userCache[msg.User]; ok {
+							uri := fmt.Sprintf("slack://user/%s", msg.User)
+							if user.RealName != "" {
+								burstRefs[user.RealName] = uri
+							}
+							if user.Name != "" && user.Name != user.RealName {
+								burstRefs[user.Name] = uri
+							}
+						}
+					}
+					burstRefsJSON, _ := json.Marshal(burstRefs)
+					sourceDocs = append(sourceDocs, chunk.SourceDoc{
+						ID:        burstDocID,
+						Content:   burstContent,
+						Timestamp: msg.TS,
+						Meta: map[string]string{
+							"channel":        cm.ChannelName,
+							"source_uri":     fmt.Sprintf("slack://message/%s/%s", cm.ChannelID, msg.TS),
+							"references":     string(burstRefsJSON),
+							"valid_from":     msg.TS,
+							"parent_doc_id":  docID,
+							"burst":          "true",
+						},
+					})
+				}
+				log.Printf("[slack] Bursting: thread %s in %s → %d burst chunks", win[0].ThreadTS, cm.ChannelName, len(win))
+			}
 		}
 	}
 
@@ -761,11 +827,11 @@ const conversationWindowSeconds = 300 // 5 minutes
 // conversationWindowMaxChars is the max combined text length of a conversation window.
 const conversationWindowMaxChars = 3000
 
-// buildConversationWindows groups sorted messages into conversation windows.
-// A new window starts when the time gap exceeds conversationWindowSeconds
-// or the projected window size exceeds conversationWindowMaxChars.
+// buildThreadAwareWindows groups sorted messages into conversation windows.
+// Messages with the same thread_ts are kept together in the same window.
+// Non-thread messages use the time-gap/size-based grouping.
 // Messages must be pre-sorted by TS ascending.
-func buildConversationWindows(msgs []Message, channelID string) [][]Message {
+func buildThreadAwareWindows(msgs []Message, channelID string) [][]Message {
 	if len(msgs) == 0 {
 		return nil
 	}
@@ -777,27 +843,41 @@ func buildConversationWindows(msgs []Message, channelID string) [][]Message {
 		msg := msgs[i]
 		shouldSplit := false
 
-		// Check time gap
-		prevTS := current[len(current)-1].TS
-		if prevTS != "" && msg.TS != "" {
-			prevTime, err1 := parseTSToTime(prevTS)
-			nextTime, err2 := parseTSToTime(msg.TS)
-			if err1 == nil && err2 == nil {
-				gap := nextTime.Sub(prevTime).Seconds()
-				if gap > float64(conversationWindowSeconds) {
-					shouldSplit = true
+		// Thread continuity: if current window has messages with the same thread_ts,
+		// keep adding to the same window until the thread ends.
+		sameThread := false
+		if msg.ThreadTS != "" {
+			for _, m := range current {
+				if m.ThreadTS == msg.ThreadTS || m.TS == msg.ThreadTS {
+					sameThread = true
+					break
 				}
 			}
 		}
 
-		// Check projected size
-		projected := 0
-		for _, m := range current {
-			projected += len(m.Text) + 1
-		}
-		projected += len(msg.Text) + 1
-		if projected > conversationWindowMaxChars {
-			shouldSplit = true
+		if !sameThread {
+			// Check time gap
+			prevTS := current[len(current)-1].TS
+			if prevTS != "" && msg.TS != "" {
+				prevTime, err1 := parseTSToTime(prevTS)
+				nextTime, err2 := parseTSToTime(msg.TS)
+				if err1 == nil && err2 == nil {
+					gap := nextTime.Sub(prevTime).Seconds()
+					if gap > float64(conversationWindowSeconds) {
+						shouldSplit = true
+					}
+				}
+			}
+
+			// Check projected size
+			projected := 0
+			for _, m := range current {
+				projected += len(m.Text) + 1
+			}
+			projected += len(msg.Text) + 1
+			if projected > conversationWindowMaxChars {
+				shouldSplit = true
+			}
 		}
 
 		if shouldSplit {
@@ -834,6 +914,16 @@ func parseTSToTime(ts string) (time.Time, error) {
 		}
 	}
 	return time.Unix(secs, micros*1000), nil
+}
+
+// formatSlackTSToDate converts a Slack TS to a human-readable date string.
+// Returns "2025-03-15 14:30" format, or empty string on error.
+func formatSlackTSToDate(ts string) string {
+	t, err := parseTSToTime(ts)
+	if err != nil {
+		return ""
+	}
+	return t.Format("2006-01-02 15:04")
 }
 
 // processChannel processes a single channel: fetch history, build conversation windows,
@@ -954,7 +1044,7 @@ func (si *Ingester) processChannel(ctx context.Context, ch Channel, userCache ma
 	}
 
 	// e. Build conversation windows from valid messages
-	windows := buildConversationWindows(validMsgs, ch.ID)
+	windows := buildThreadAwareWindows(validMsgs, ch.ID)
 	cr.convCount = len(windows)
 
 	for winIdx, win := range windows {

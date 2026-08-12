@@ -82,17 +82,23 @@ async function prefetch(query: string): Promise<string | null> {
 }
 
 // ─── sync_turn: 대화에서 엔티티/관계 추출 → KG upsert ────────────────────────
+//
+// Hermes의 on_turn_end → sync_turn 패턴과 동일.
+// 매 턴마다 conversation 노드를 생성하는 대신, 대화 내용을 chunk로 저장하여
+// VDB + KG 추출 파이프라인으로 처리한다. 이렇게 하면:
+//   1. conversation 노드가 KG를 오염시키지 않음
+//   2. 대화 내용에서 의미 있는 엔티티/관계만 LLM이 추출
+//   3. VDB에도 대화 임베딩이 저장되어 검색 가능
 
 async function syncTurn(userText: string, assistantText: string): Promise<void> {
   try {
-    // 사용자 메시지와 어시스턴트 응답을 합쳐서 create_node로 저장
-    // (향후 alembic 도구가 MCP에 추가되면 그걸로 대체)
+    // 대화 내용을 chunk로 저장 (create_chunk 사용)
+    // conversation 노드를 직접 생성하지 않음 — 파이프라인이 알아서 추출
     const combined = `User: ${userText}\n\nAssistant: ${assistantText}`
     await mcpCall("tools/call", {
-      name: "create_node",
+      name: "create_chunk",
       arguments: {
-        name: combined.slice(0, 200),
-        type: "conversation",
+        content: combined,
         source: "opencode",
         group_id: GROUP_ID,
       },

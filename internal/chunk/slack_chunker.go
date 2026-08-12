@@ -21,7 +21,7 @@ type SlackChunker struct {
 // NewSlackChunker creates a SlackChunker with parent window + fallback chunking.
 func NewSlackChunker() *SlackChunker {
 	return &SlackChunker{
-		Chunker: NewChunker(800, 100),
+		Chunker: NewChunker(1200, 100),
 	}
 }
 
@@ -85,6 +85,10 @@ func (sc *SlackChunker) Chunk(ctx context.Context, source string, docs []SourceD
 					DocID:        windowID,
 					ChunkIndex:   i,
 					ChannelName:  ch,
+				}
+				// Pass valid_from from SourceDoc metadata to chunk
+				if vf, ok := win.docs[0].Meta["valid_from"]; ok {
+					chunk.ValidFrom = vf
 				}
 				// Parse references from SourceDoc metadata
 				if refsJSON, ok := win.docs[0].Meta["references"]; ok && refsJSON != "" {

@@ -382,3 +382,73 @@ func BuildDirectEdges(win []Message, ch Channel, channelNodeID string, userCache
 
 	return edges
 }
+
+// --- File mapping ---
+
+// MapFileToNode converts a Slack File to a KG Node.
+// The alt text (AI-generated description) is used as the node description,
+// making the image searchable by content in the KG.
+func MapFileToNode(f File) model.Node {
+	desc := f.AltText
+	if desc == "" {
+		desc = f.Title
+	}
+	if desc == "" {
+		desc = f.Name
+	}
+
+	// Append message context if available for richer search
+	if f.MessageCtx != "" {
+		desc = desc + " (context: " + f.MessageCtx + ")"
+	}
+
+	entityType := "file"
+	if strings.HasPrefix(f.Mimetype, "image/") {
+		entityType = "image"
+	}
+
+	return model.Node{
+		NodeID:      nodeID("file", f.ID),
+		Name:        f.Name,
+		EntityType:  entityType,
+		Description: desc,
+		Source:      slackSource,
+		Category:    "media",
+		Confidence:  slackConfidence,
+		Rank:        slackRank,
+		CreatedBy:   "slack_image_ingest",
+		SourceURI:   fmt.Sprintf("slack://file/%s", f.ID),
+	}
+}
+
+// MapFileToEdges generates edges for a file:
+//   - file → uploaded_in → channel (for each channel the file was shared in)
+//   - file → uploaded_by → user (the uploader)
+func MapFileToEdges(f File) []model.Edge {
+	var edges []model.Edge
+	fileNodeID := nodeID("file", f.ID)
+	validFrom := tsToTime(fmt.Sprintf("%d", f.Created))
+	sourceURI := fmt.Sprintf("slack://file/%s", f.ID)
+
+	// file → uploaded_by → user
+	if f.User != "" {
+		userNodeID := nodeID("user", f.User)
+		edges = append(edges, newEdge(
+			fileNodeID, userNodeID, "uploaded_by",
+			fmt.Sprintf("File uploaded by %s", f.User),
+			sourceURI, validFrom,
+		))
+	}
+
+	// file → uploaded_in → channel (for each channel)
+	for _, chID := range f.Channels {
+		chNodeID := nodeID("channel", chID)
+		edges = append(edges, newEdge(
+			fileNodeID, chNodeID, "uploaded_in",
+			fmt.Sprintf("File shared in channel %s", chID),
+			sourceURI, validFrom,
+		))
+	}
+
+	return edges
+}

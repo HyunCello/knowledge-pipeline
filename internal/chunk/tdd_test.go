@@ -182,7 +182,7 @@ func TestSlackChunker_EmptyDoc_ProducesNoChunks(t *testing.T) {
 
 func TestSlackChunker_LongContent_ProducesMultipleChunks(t *testing.T) {
 	sc := NewSlackChunker()
-	longContent := strings.Repeat("로봇축구 대회 준비 회의입니다. 다음 사항을 논의합니다. ", 30)
+	longContent := strings.Repeat("로봇축구 대회 준비 회의입니다. 다음 사항을 논의합니다. ", 50)
 	docs := []SourceDoc{
 		{ID: "long-msg", Content: longContent, Timestamp: "1718400000.000100", Meta: map[string]string{"channel": "general"}},
 	}
@@ -231,8 +231,8 @@ func TestSlackChunker_TimeGap_CreatesSeparateWindows(t *testing.T) {
 	docs := []SourceDoc{
 		{ID: "msg-a", Content: "첫 번째 메시지", Timestamp: "1718400000.000100", Meta: map[string]string{"channel": "dev"}},
 		{ID: "msg-b", Content: "두 번째 메시지", Timestamp: "1718400000.000200", Meta: map[string]string{"channel": "dev"}},
-		// 10분 후 → 새 window
-		{ID: "msg-c", Content: "세 번째 메시지", Timestamp: "1718400600.000100", Meta: map[string]string{"channel": "dev"}},
+		// 11분 후 → 새 window (ParentWindowSeconds=600)
+		{ID: "msg-c", Content: "세 번째 메시지", Timestamp: "1718400660.000100", Meta: map[string]string{"channel": "dev"}},
 	}
 
 	got, err := sc.Chunk(context.Background(), "slack", docs)
